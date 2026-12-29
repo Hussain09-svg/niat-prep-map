@@ -1,0 +1,777 @@
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  BookOpen,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  ListChecks,
+  Plus,
+  Star,
+  Trash2,
+  UploadCloud,
+  XCircle,
+} from 'lucide-react';
+import { apiRequest } from '../lib/api.js';
+import ExamCountdownEditor from '../components/ExamCountdownEditor.jsx';
+
+export default function AdminManagePage() {
+  const [tab, setTab] = useState('uploads'); // 'uploads' | 'questions' | 'materials' | 'syllabus' | 'papers'
+  const [overview, setOverview] = useState({ semesters: [], subjects: [] });
+  const [studentUploads, setStudentUploads] = useState([]);
+  const [questions, setQuestions] = useState([]);
+  const [materials, setMaterials] = useState([]);
+  const [syllabusUnits, setSyllabusUnits] = useState([]);
+  const [papers, setPapers] = useState([]);
+
+  const [filterSem, setFilterSem] = useState('3');
+  const [searchQ, setSearchQ] = useState('');
+  const [toast, setToast] = useState('');
+
+  // New Material form state
+  const [matForm, setMatForm] = useState({
+    semester_id: 3,
+    subject_id: '',
+    title: '',
+    category: 'LMR',
+    description: '',
+    content_markdown: '',
+    file_url: '',
+    tags: '',
+  });
+
+  // New Syllabus Unit form state
+  const [sylForm, setSylForm] = useState({
+    semester_id: 3,
+    subject_id: '',
+    unit_number: 1,
+    unit_title: '',
+    weightage_percent: 20,
+    topicsText: 'Topic 1\nTopic 2',
+  });
+
+  async function loadAll() {
+    try {
+      const [ov, upRes, qRes, mRes, sRes, pRes] = await Promise.all([
+        apiRequest('/api/admin/overview'),
+        apiRequest('/api/admin/uploads'),
+        apiRequest(
+          `/api/admin/questions?${filterSem ? `semester=${filterSem}&` : ''}${searchQ ? `q=${encodeURIComponent(searchQ)}` : ''}`
+        ),
+        apiRequest(`/api/student/materials?${filterSem ? `semester=${filterSem}` : ''}`),
+        apiRequest(`/api/student/syllabus?${filterSem ? `semester=${filterSem}` : ''}`),
+        apiRequest('/api/admin/papers'),
+      ]);
+      setOverview(ov);
+      setStudentUploads(upRes.uploads || []);
+      setQuestions(qRes.questions || []);
+      setMaterials(mRes.materials || []);
+      setSyllabusUnits(sRes.units || []);
+      setPapers(pRes.papers || []);
+
+      const sem3Subs = (ov.subjects || []).filter((s) => s.semester_id === Number(matForm.semester_id));
+      if (!matForm.subject_id && sem3Subs[0]) {
+        setMatForm((f) => ({ ...f, subject_id: sem3Subs[0].id }));
+        setSylForm((f) => ({ ...f, subject_id: sem3Subs[0].id }));
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  useEffect(() => {
+    loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterSem, searchQ]);
+
+  function notify(msg) {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3000);
+  }
+
+  async function handleToggleStar(q) {
+    const nextStar = !q.is_starred;
+    const res = await apiRequest(`/api/admin/questions/${q.id}`, {
+      method: 'PATCH',
+      body: {
+        is_starred: nextStar,
+        frequency_label: nextStar ? q.frequency_label || 'High Priority' : '',
+      },
+    });
+    setQuestions((prev) =>
+      prev.map((item) => (item.id === q.id ? { ...item, ...res.question } : item))
+    );
+    notify(nextStar ? 'Marked as Must-Solve Star Question' : 'Removed Star Priority');
+  }
+
+  async function handleUpdateFreqLabel(q, label) {
+    const res = await apiRequest(`/api/admin/questions/${q.id}`, {
+      method: 'PATCH',
+      body: { frequency_label: label },
+    });
+    setQuestions((prev) =>
+      prev.map((item) => (item.id === q.id ? { ...item, ...res.question } : item))
+    );
+    notify('Updated frequency tag');
+  }
+
+  async function handleCreateMaterial(e) {
+    e.preventDefault();
+    try {
+      await apiRequest('/api/admin/materials', {
+        method: 'POST',
+        body: {
+          ...matForm,
+          is_lmr: matForm.category === 'LMR' || matForm.category === 'Formula Sheet',
+        },
+      });
+      setMatForm((f) => ({ ...f, title: '', description: '', content_markdown: '', file_url: '', tags: '' }));
+      notify('Study Material / LMR published');
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function handleDeleteMaterial(id) {
+    await apiRequest(`/api/admin/materials/${id}`, { method: 'DELETE' });
+    notify('Material deleted');
+    loadAll();
+  }
+
+  async function handleCreateSyllabus(e) {
+    e.preventDefault();
+    const topics = sylForm.topicsText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((title) => ({ title, hours: 4 }));
+
+    try {
+      await apiRequest('/api/admin/syllabus', {
+        method: 'POST',
+        body: {
+          semester_id: sylForm.semester_id,
+          subject_id: sylForm.subject_id,
+          unit_number: sylForm.unit_number,
+          unit_title: sylForm.unit_title,
+          weightage_percent: sylForm.weightage_percent,
+          topics,
+        },
+      });
+      setSylForm((f) => ({ ...f, unit_title: '', topicsText: '' }));
+      notify('Syllabus unit added');
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function handleDeleteSyllabus(id) {
+    await apiRequest(`/api/admin/syllabus/${id}`, { method: 'DELETE' });
+    notify('Syllabus unit deleted');
+    loadAll();
+  }
+
+  async function handleTogglePaperStatus(paper) {
+    const next = paper.status === 'published' ? 'draft' : 'published';
+    await apiRequest(`/api/admin/papers/${paper.id}`, {
+      method: 'PATCH',
+      body: { status: next },
+    });
+    notify(`Paper set to ${next}`);
+    loadAll();
+  }
+
+  async function handleDeletePaper(id) {
+    await apiRequest(`/api/admin/papers/${id}`, { method: 'DELETE' });
+    notify('Paper deleted');
+    loadAll();
+  }
+
+  async function handleUpdateUploadStatus(id, status) {
+    await apiRequest(`/api/admin/uploads/${id}`, {
+      method: 'PATCH',
+      body: { status },
+    });
+    notify(status === 'approved' ? 'Upload approved — now visible to all students!' : `Upload marked ${status}`);
+    loadAll();
+  }
+
+  async function handleDeleteUpload(id) {
+    await apiRequest(`/api/admin/uploads/${id}`, { method: 'DELETE' });
+    notify('Student upload deleted');
+    loadAll();
+  }
+
+  const matSubjects = overview.subjects.filter((s) => s.semester_id === Number(matForm.semester_id));
+  const sylSubjects = overview.subjects.filter((s) => s.semester_id === Number(sylForm.semester_id));
+  const pendingCount = studentUploads.filter((u) => u.status === 'pending').length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+            Content &amp; Resource Manager
+          </h1>
+          <p className="text-sm text-slate-500">
+            Approve student uploads, toggle Star priority on questions, manage LMR &amp; Study Materials, and edit Syllabus checklists.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Filter by semester"
+            value={filterSem}
+            onChange={(e) => setFilterSem(e.target.value)}
+            className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
+          >
+            <option value="">All Semesters</option>
+            {Array.from({ length: 8 }, (_, i) => (
+              <option key={i + 1} value={i + 1}>
+                Semester {i + 1}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {toast && (
+        <div role="status" className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm">
+          <CheckCircle2 className="h-4 w-4" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* Manager Sub-tabs */}
+      <div role="tablist" aria-label="Resource manager tabs" className="flex flex-wrap gap-2">
+        {[
+          { id: 'uploads', label: `Student Uploads (${pendingCount} pending)`, icon: UploadCloud },
+          { id: 'countdown', label: 'Exam Countdown', icon: CalendarClock },
+          { id: 'questions', label: 'Questions & Star Priority', icon: Star },
+          { id: 'materials', label: 'Materials & LMR Notes', icon: BookOpen },
+          { id: 'syllabus', label: 'Syllabus Units', icon: ListChecks },
+          { id: 'papers', label: 'Papers & Drafts', icon: FileText },
+        ].map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(t.id)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+                active
+                  ? 'border-indigo-600 bg-indigo-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tab: Exam Countdown Editor */}
+      {tab === 'countdown' && <ExamCountdownEditor />}
+
+      {/* Tab 0: Student Uploads Moderation */}
+      {tab === 'uploads' && (
+        <div className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs">
+          {studentUploads.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-500">No student uploads yet.</p>
+          ) : (
+            studentUploads.map((u) => (
+              <div
+                key={u.id}
+                className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${
+                        u.status === 'approved'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : u.status === 'rejected'
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {u.status}
+                    </span>
+                    <span className="rounded bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 uppercase">
+                      {u.file_type}
+                    </span>
+                    <span className="font-semibold text-slate-600">
+                      Sem {u.semester_id} {u.subject_code ? `· ${u.subject_code}` : ''}
+                    </span>
+                    <span className="font-semibold text-amber-700">
+                      ★ {Number(u.avg_rating || 0).toFixed(1)} ({u.rating_count || 0})
+                    </span>
+                  </div>
+
+                  <h3 className="text-sm font-bold text-slate-900">{u.title}</h3>
+                  <p className="text-xs text-slate-600">
+                    Student: <strong>{u.student_name}</strong> · Full NIAT ID:{' '}
+                    <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono font-bold text-slate-900">
+                      {u.niat_id}
+                    </span>{' '}
+                    (Public: <span className="font-mono">{u.niat_id_masked}</span>)
+                  </p>
+                  {u.description && <p className="text-xs text-slate-500">{u.description}</p>}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={u.file_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <span>Open File</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+
+                  {u.status !== 'approved' && (
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateUploadStatus(u.id, 'approved')}
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Approve</span>
+                    </button>
+                  )}
+
+                  {u.status === 'pending' && (
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateUploadStatus(u.id, 'rejected')}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      <span>Reject</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteUpload(u.id)}
+                    aria-label={`Delete ${u.title}`}
+                    className="rounded-xl p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Tab 1: Questions & Star Priority */}
+      {tab === 'questions' && (
+        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <input
+              type="search"
+              value={searchQ}
+              onChange={(e) => setSearchQ(e.target.value)}
+              placeholder="Search question text or topic..."
+              className="h-10 w-full max-w-md rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm"
+            />
+            <span className="text-xs font-semibold text-slate-500">{questions.length} questions</span>
+          </div>
+
+          <div className="space-y-3">
+            {questions.map((q) => (
+              <div
+                key={q.id}
+                className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4 sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="rounded-md bg-slate-900 px-2 py-0.5 font-bold text-white">
+                      {q.subject_code} · {q.question_number}
+                    </span>
+                    <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
+                      {q.topic_tag}
+                    </span>
+                    <span className="font-semibold text-slate-500">{q.marks}M</span>
+                  </div>
+                  <p className="mt-1.5 text-sm text-slate-800">{q.question_text}</p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <input
+                    type="text"
+                    defaultValue={q.frequency_label || ''}
+                    placeholder="e.g. Asked 5x"
+                    onBlur={(e) => {
+                      if (e.target.value !== (q.frequency_label || '')) {
+                        handleUpdateFreqLabel(q, e.target.value);
+                      }
+                    }}
+                    className="h-9 w-28 rounded-xl border border-slate-200 bg-white px-2.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStar(q)}
+                    className={`inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      q.is_starred
+                        ? 'bg-amber-500 text-white'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-amber-50'
+                    }`}
+                  >
+                    <Star className={`h-3.5 w-3.5 ${q.is_starred ? 'fill-white' : ''}`} />
+                    <span>{q.is_starred ? 'Starred' : 'Star'}</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 2: Study Materials & LMR */}
+      {tab === 'materials' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <form
+            onSubmit={handleCreateMaterial}
+            className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5"
+          >
+            <h2 className="text-base font-bold text-slate-900">Add Study Material / LMR</h2>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Semester</label>
+                <select
+                  value={matForm.semester_id}
+                  onChange={(e) => {
+                    const sem = Number(e.target.value);
+                    const firstSub = overview.subjects.find((s) => s.semester_id === sem);
+                    setMatForm((f) => ({ ...f, semester_id: sem, subject_id: firstSub?.id || '' }));
+                  }}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+                >
+                  {Array.from({ length: 8 }, (_, i) => (
+                    <option key={i + 1} value={i + 1}>
+                      Sem {i + 1}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Category</label>
+                <select
+                  value={matForm.category}
+                  onChange={(e) => setMatForm((f) => ({ ...f, category: e.target.value }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+                >
+                  <option value="LMR">LMR (Last-Minute Revision)</option>
+                  <option value="Formula Sheet">Formula Sheet (LMR)</option>
+                  <option value="Topper Notes">Topper Notes</option>
+                  <option value="Lecture Slides">Lecture Slides</option>
+                  <option value="Lab Manual">Lab Manual</option>
+                  <option value="Question Bank">Question Bank</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Subject</label>
+              <select
+                required
+                value={matForm.subject_id}
+                onChange={(e) => setMatForm((f) => ({ ...f, subject_id: e.target.value }))}
+                className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+              >
+                {matSubjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} · {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Title</label>
+              <input
+                type="text"
+                required
+                value={matForm.title}
+                onChange={(e) => setMatForm((f) => ({ ...f, title: e.target.value }))}
+                placeholder="e.g. Graph Algorithms Rapid Formula Sheet"
+                className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Short Description</label>
+              <input
+                type="text"
+                required
+                value={matForm.description}
+                onChange={(e) => setMatForm((f) => ({ ...f, description: e.target.value }))}
+                placeholder="Summary shown on material card"
+                className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Markdown Content (Optional Cheat Sheet / Notes)
+              </label>
+              <textarea
+                rows={4}
+                value={matForm.content_markdown}
+                onChange={(e) => setMatForm((f) => ({ ...f, content_markdown: e.target.value }))}
+                placeholder="### Key Formulas..."
+                className="w-full rounded-xl border border-slate-200 p-3 text-xs font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">External PDF URL (Optional)</label>
+              <input
+                type="url"
+                value={matForm.file_url}
+                onChange={(e) => setMatForm((f) => ({ ...f, file_url: e.target.value }))}
+                placeholder="https://..."
+                className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Publish Material</span>
+            </button>
+          </form>
+
+          <div className="space-y-3 lg:col-span-7">
+            {materials.map((m) => (
+              <div
+                key={m.id}
+                className="flex items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+              >
+                <div>
+                  <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+                    {m.subject_code} · {m.category}
+                  </span>
+                  <h3 className="mt-1.5 text-sm font-bold text-slate-900">{m.title}</h3>
+                  <p className="mt-0.5 text-xs text-slate-500">{m.description}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteMaterial(m.id)}
+                  aria-label={`Delete ${m.title}`}
+                  className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: Syllabus Units */}
+      {tab === 'syllabus' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <form
+            onSubmit={handleCreateSyllabus}
+            className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5"
+          >
+            <h2 className="text-base font-bold text-slate-900">Add Syllabus Unit</h2>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Semester</label>
+                <select
+                  value={sylForm.semester_id}
+                  onChange={(e) => {
+                    const sem = Number(e.target.value);
+                    const firstSub = overview.subjects.find((s) => s.semester_id === sem);
+                    setSylForm((f) => ({ ...f, semester_id: sem, subject_id: firstSub?.id || '' }));
+                  }}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+                >
+                  {Array.from({ length: 8 }, (_, i) => (
+                    <option key={i + 1} value={i + 1}>
+                      Sem {i + 1}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Subject</label>
+                <select
+                  required
+                  value={sylForm.subject_id}
+                  onChange={(e) => setSylForm((f) => ({ ...f, subject_id: e.target.value }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+                >
+                  {sylSubjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Unit Number</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={sylForm.unit_number}
+                  onChange={(e) => setSylForm((f) => ({ ...f, unit_number: Number(e.target.value) }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Weightage (%)</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={100}
+                  value={sylForm.weightage_percent}
+                  onChange={(e) => setSylForm((f) => ({ ...f, weightage_percent: Number(e.target.value) }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Unit Title</label>
+              <input
+                type="text"
+                required
+                value={sylForm.unit_title}
+                onChange={(e) => setSylForm((f) => ({ ...f, unit_title: e.target.value }))}
+                placeholder="e.g. Greedy & Divide-and-Conquer Paradigms"
+                className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Topics (one per line)
+              </label>
+              <textarea
+                rows={4}
+                required
+                value={sylForm.topicsText}
+                onChange={(e) => setSylForm((f) => ({ ...f, topicsText: e.target.value }))}
+                className="w-full rounded-xl border border-slate-200 p-3 text-xs"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Syllabus Unit</span>
+            </button>
+          </form>
+
+          <div className="space-y-3 lg:col-span-7">
+            {syllabusUnits.map((u) => (
+              <div
+                key={u.id}
+                className="flex items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+              >
+                <div>
+                  <span className="text-xs font-bold text-indigo-600">
+                    {u.subject_code} · Unit {u.unit_number} ({u.weightage_percent}%)
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900">{u.unit_title}</h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {u.topics.map((t) => t.title).join(' • ')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSyllabus(u.id)}
+                  aria-label={`Delete ${u.unit_title}`}
+                  className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Papers & Drafts */}
+      {tab === 'papers' && (
+        <div className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs">
+          {papers.map((p) => (
+            <div
+              key={p.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4"
+            >
+              <div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                      p.status === 'published'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {p.status}
+                  </span>
+                  <span className="text-xs font-bold text-slate-600">
+                    Sem {p.semester_id} · {p.subject_code} · {p.year} · {p.exam_type}
+                  </span>
+                </div>
+                <h3 className="mt-1 text-sm font-bold text-slate-900">{p.title}</h3>
+                <p className="text-xs text-slate-500">{p.question_count} questions</p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Link
+                  to={`/paper/${p.id}`}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <span>Preview</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => handleTogglePaperStatus(p)}
+                  className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                >
+                  {p.status === 'published' ? 'Move to Draft' : 'Publish'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeletePaper(p.id)}
+                  aria-label={`Delete ${p.title}`}
+                  className="rounded-xl p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
