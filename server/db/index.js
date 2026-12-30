@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
@@ -5,6 +6,7 @@ import { config } from '../config.js';
 import { SCHEMA_SQL } from './schema.js';
 import { POSTGRES_SCHEMA_SQL } from './schema.postgres.js';
 
+dns.setDefaultResultOrder('ipv4first');
 const { Pool } = pg;
 
 let adapterInstance = null;
@@ -147,13 +149,21 @@ export async function initDb() {
       idleTimeoutMillis: 30000,
       ssl: config.databaseUrl.includes('sslmode=disable') || config.databaseUrl.includes('127.0.0.1') ? false : { rejectUnauthorized: false },
     });
-    await pool.query(POSTGRES_SCHEMA_SQL);
-    await pool.query(
-      "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_status TEXT NOT NULL DEFAULT 'approved'"
-    );
-    adapterInstance = createPostgresAdapter(pool);
-    console.log('Database connected: Supabase PostgreSQL');
-    return adapterInstance;
+    try {
+      await pool.query(POSTGRES_SCHEMA_SQL);
+      await pool.query(
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_status TEXT NOT NULL DEFAULT 'approved'"
+      );
+      adapterInstance = createPostgresAdapter(pool);
+      console.log('Database connected: Supabase PostgreSQL');
+      return adapterInstance;
+    } catch (pgErr) {
+      console.error(
+        'PostgreSQL connection failed. If using Supabase on Render, use the IPv4 Pooler URI (aws-0-<region>.pooler.supabase.com:6543) instead of db.<ref>.supabase.co:',
+        pgErr.message
+      );
+      throw pgErr;
+    }
   }
 
   const dir = path.dirname(config.dbPath);
