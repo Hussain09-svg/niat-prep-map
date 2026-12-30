@@ -1,11 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  Bold,
   BookOpen,
   CalendarClock,
   Check,
   CheckCircle2,
   ExternalLink,
+  Eye,
   FileText,
   GraduationCap,
   ListChecks,
@@ -13,12 +15,14 @@ import {
   ShieldCheck,
   Star,
   Trash2,
+  Type,
   UploadCloud,
   XCircle,
 } from 'lucide-react';
 import { apiRequest, resolveMediaUrl } from '../lib/api.js';
 import { compressImageForUpload, formatBytes, uploadFileWithPresign } from '../lib/imageCompress.js';
 import ExamCountdownEditor from '../components/ExamCountdownEditor.jsx';
+import MarkdownRenderer from '../components/MarkdownRenderer.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function AdminManagePage() {
@@ -67,13 +71,14 @@ export default function AdminManagePage() {
     subject_id: '',
     title: '',
     category: 'LMR',
-    description: '',
     content_markdown: '',
     file_url: '',
     tags: '',
   });
   const [matFile, setMatFile] = useState(null);
   const [matUploading, setMatUploading] = useState(false);
+  const [matNotePreview, setMatNotePreview] = useState(false);
+  const matContentRef = useRef(null);
 
   // New Syllabus Unit form state
   const [sylForm, setSylForm] = useState({
@@ -106,13 +111,16 @@ export default function AdminManagePage() {
       setSyllabusUnits(sRes.units || []);
       setPapers(pRes.papers || []);
 
-      const sem3Subs = (ov.subjects || []).filter((s) => s.semester_id === Number(matForm.semester_id));
-      if (!matForm.subject_id && sem3Subs[0]) {
-        setMatForm((f) => ({ ...f, subject_id: sem3Subs[0].id }));
-        setSylForm((f) => ({ ...f, subject_id: sem3Subs[0].id }));
+      const semSubs = (ov.subjects || []).filter((s) => s.semester_id === Number(matForm.semester_id));
+      if ((!matForm.subject_id || !semSubs.some((s) => String(s.id) === String(matForm.subject_id))) && semSubs[0]) {
+        setMatForm((f) => ({ ...f, subject_id: semSubs[0].id }));
+      }
+      const sylSemSubs = (ov.subjects || []).filter((s) => s.semester_id === Number(sylForm.semester_id));
+      if ((!sylForm.subject_id || !sylSemSubs.some((s) => String(s.id) === String(sylForm.subject_id))) && sylSemSubs[0]) {
+        setSylForm((f) => ({ ...f, subject_id: sylSemSubs[0].id }));
       }
       const qSubs = (ov.subjects || []).filter((s) => s.semester_id === Number(qForm.semester_id));
-      if (!qForm.subject_id && qSubs[0]) {
+      if ((!qForm.subject_id || !qSubs.some((s) => String(s.id) === String(qForm.subject_id))) && qSubs[0]) {
         setQForm((f) => ({ ...f, subject_id: qSubs[0].id }));
       }
     } catch (err) {
@@ -234,14 +242,83 @@ export default function AdminManagePage() {
           is_lmr: matForm.category === 'LMR' || matForm.category === 'Formula Sheet',
         },
       });
-      setMatForm((f) => ({ ...f, title: '', description: '', content_markdown: '', file_url: '', tags: '' }));
+      setMatForm((f) => ({ ...f, title: '', content_markdown: '', file_url: '', tags: '' }));
       setMatFile(null);
+      setMatNotePreview(false);
       notify('Study Material / LMR published');
       loadAll();
     } catch (err) {
       notify(err.message);
     } finally {
       setMatUploading(false);
+    }
+  }
+
+  function applyNoteFormat(mode) {
+    setMatNotePreview(false);
+    const el = matContentRef.current;
+    const val = matForm.content_markdown || '';
+    const start = el ? el.selectionStart : val.length;
+    const end = el ? el.selectionEnd : val.length;
+
+    if (mode === 'bold') {
+      if (start !== end) {
+        const cleanSelected = val.slice(start, end).replace(/\*\*/g, '');
+        const replacement = `**${cleanSelected}**`;
+        const nextVal = val.slice(0, start) + replacement + val.slice(end);
+        setMatForm((f) => ({ ...f, content_markdown: nextVal }));
+        requestAnimationFrame(() => {
+          if (matContentRef.current) {
+            matContentRef.current.focus();
+            matContentRef.current.setSelectionRange(start + 2, start + 2 + cleanSelected.length);
+          }
+        });
+      } else {
+        const placeholder = 'bold text';
+        const insertion = `**${placeholder}**`;
+        const nextVal = val.slice(0, start) + insertion + val.slice(end);
+        setMatForm((f) => ({ ...f, content_markdown: nextVal }));
+        requestAnimationFrame(() => {
+          if (matContentRef.current) {
+            matContentRef.current.focus();
+            matContentRef.current.setSelectionRange(start + 2, start + 2 + placeholder.length);
+          }
+        });
+      }
+      return;
+    }
+
+    // Normal mode: strip ** bold formatting from selection or current line
+    if (start !== end) {
+      const cleanSelected = val.slice(start, end).replace(/\*\*/g, '');
+      const nextVal = val.slice(0, start) + cleanSelected + val.slice(end);
+      setMatForm((f) => ({ ...f, content_markdown: nextVal }));
+      requestAnimationFrame(() => {
+        if (matContentRef.current) {
+          matContentRef.current.focus();
+          matContentRef.current.setSelectionRange(start, start + cleanSelected.length);
+        }
+      });
+    } else {
+      const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      const lineEndIdx = val.indexOf('\n', start);
+      const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+      const lineText = val.slice(lineStart, lineEnd);
+      const cleanLine = lineText.replace(/\*\*/g, '');
+      if (cleanLine !== lineText) {
+        const nextVal = val.slice(0, lineStart) + cleanLine + val.slice(lineEnd);
+        const removedBeforeCursor = (lineText.slice(0, start - lineStart).match(/\*\*/g) || []).length * 2;
+        const nextCursor = Math.max(lineStart, start - removedBeforeCursor);
+        setMatForm((f) => ({ ...f, content_markdown: nextVal }));
+        requestAnimationFrame(() => {
+          if (matContentRef.current) {
+            matContentRef.current.focus();
+            matContentRef.current.setSelectionRange(nextCursor, nextCursor);
+          }
+        });
+      } else {
+        requestAnimationFrame(() => matContentRef.current?.focus());
+      }
     }
   }
 
@@ -987,6 +1064,7 @@ export default function AdminManagePage() {
                   <option value="Lecture Slides">Lecture Slides</option>
                   <option value="Lab Manual">Lab Manual</option>
                   <option value="Question Bank">Question Bank</option>
+                  <option value="Only Question">Only Question</option>
                 </select>
               </div>
             </div>
@@ -999,11 +1077,15 @@ export default function AdminManagePage() {
                 onChange={(e) => setMatForm((f) => ({ ...f, subject_id: e.target.value }))}
                 className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
               >
-                {matSubjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} · {s.name}
-                  </option>
-                ))}
+                {matSubjects.length === 0 ? (
+                  <option value="">No subjects in Sem {matForm.semester_id} — add one in Subjects tab</option>
+                ) : (
+                  matSubjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} · {s.name}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -1014,34 +1096,66 @@ export default function AdminManagePage() {
                 required
                 value={matForm.title}
                 onChange={(e) => setMatForm((f) => ({ ...f, title: e.target.value }))}
-                placeholder="e.g. Graph Algorithms Rapid Formula Sheet"
+                placeholder="e.g. Important Questions / Rapid Formula Sheet"
                 className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">Short Description</label>
-              <input
-                type="text"
-                required
-                value={matForm.description}
-                onChange={(e) => setMatForm((f) => ({ ...f, description: e.target.value }))}
-                placeholder="Summary shown on material card"
-                className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">
-                Markdown Content (Optional Cheat Sheet / Notes)
-              </label>
-              <textarea
-                rows={4}
-                value={matForm.content_markdown}
-                onChange={(e) => setMatForm((f) => ({ ...f, content_markdown: e.target.value }))}
-                placeholder="### Key Formulas..."
-                className="w-full rounded-xl border border-slate-200 p-3 text-xs font-mono"
-              />
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-600">
+                  Markdown Content (Optional Cheat Sheet / Notes)
+                </label>
+                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => applyNoteFormat('normal')}
+                    title="Normal plain text (removes bold)"
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-white hover:shadow-2xs"
+                  >
+                    <Type className="h-3 w-3" />
+                    <span>Normal</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyNoteFormat('bold')}
+                    title="Make selected text Bold"
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold text-slate-900 hover:bg-white hover:shadow-2xs"
+                  >
+                    <Bold className="h-3 w-3" />
+                    <span>Bold</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMatNotePreview((p) => !p)}
+                    aria-pressed={matNotePreview}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                      matNotePreview ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    <Eye className="h-3 w-3" />
+                    <span>Preview</span>
+                  </button>
+                </div>
+              </div>
+              {matNotePreview ? (
+                <div className="min-h-[104px] w-full rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  {matForm.content_markdown.trim() ? (
+                    <MarkdownRenderer content={matForm.content_markdown} />
+                  ) : (
+                    <p className="text-xs text-slate-400">Nothing typed yet.</p>
+                  )}
+                </div>
+              ) : (
+                <textarea
+                  ref={matContentRef}
+                  rows={4}
+                  value={matForm.content_markdown}
+                  onChange={(e) => setMatForm((f) => ({ ...f, content_markdown: e.target.value }))}
+                  placeholder="Write normal text or select words and click Bold (**bold**)..."
+                  className="w-full rounded-xl border border-slate-200 p-3 text-xs font-mono"
+                />
+              )}
             </div>
 
             <div>
@@ -1093,7 +1207,7 @@ export default function AdminManagePage() {
                     {m.subject_code} · {m.category}
                   </span>
                   <h3 className="mt-1.5 text-sm font-bold text-slate-900">{m.title}</h3>
-                  <p className="mt-0.5 text-xs text-slate-500">{m.description}</p>
+                  {m.description ? <p className="mt-0.5 text-xs text-slate-500">{m.description}</p> : null}
                 </div>
                 <button
                   type="button"

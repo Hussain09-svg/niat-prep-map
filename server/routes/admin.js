@@ -426,14 +426,14 @@ router.post('/materials', async (req, res) => {
     subject_id,
     title,
     category = 'Lecture Slides',
-    description,
+    description = '',
     content_markdown = '',
     file_url = null,
     is_lmr = false,
     tags = '',
   } = req.body || {};
-  if (!semester_id || !subject_id || !title || !description) {
-    return res.status(400).json({ error: 'Semester, subject, title, and description are required.' });
+  if (!semester_id || !subject_id || !title) {
+    return res.status(400).json({ error: 'Semester, subject, and title are required.' });
   }
   const db = getDb();
   const result = await db.run(
@@ -444,7 +444,7 @@ router.post('/materials', async (req, res) => {
       Number(subject_id),
       String(title).trim(),
       category,
-      String(description).trim(),
+      String(description || '').trim(),
       content_markdown,
       file_url,
       is_lmr || category === 'LMR' || category === 'Formula Sheet' ? 1 : 0,

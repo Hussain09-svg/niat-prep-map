@@ -33,7 +33,7 @@ export default function AdminOcrPage() {
   const [overview, setOverview] = useState({ semesters: [], subjects: [], geminiConfigured: false });
   const [semesterId, setSemesterId] = useState(3);
   const [subjectId, setSubjectId] = useState('');
-  const [courseCode, setCourseCode] = useState('CS301');
+  const [courseCode, setCourseCode] = useState('');
   const [year, setYear] = useState(2025);
   const [examType, setExamType] = useState('End-Sem');
   const [paperTitle, setPaperTitle] = useState('');
@@ -75,6 +75,11 @@ export default function AdminOcrPage() {
           setSubjectId(sem3Subs[0].id);
           setCourseCode(sem3Subs[0].code);
           setPaperTitle(`${sem3Subs[0].code} ${sem3Subs[0].name} — ${examType} ${year}`);
+        } else if (data.subjects?.[0]) {
+          setSemesterId(data.subjects[0].semester_id);
+          setSubjectId(data.subjects[0].id);
+          setCourseCode(data.subjects[0].code);
+          setPaperTitle(`${data.subjects[0].code} ${data.subjects[0].name} — ${examType} ${year}`);
         }
       })
       .catch(console.error);
@@ -90,6 +95,10 @@ export default function AdminOcrPage() {
       setSubjectId(first.id);
       setCourseCode(first.code);
       setPaperTitle(`${first.code} ${first.name} — ${examType} ${year}`);
+    } else {
+      setSubjectId('');
+      setCourseCode('');
+      setPaperTitle('');
     }
   }
 

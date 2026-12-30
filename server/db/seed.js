@@ -54,10 +54,6 @@ export async function seedDatabaseIfEmpty() {
       { sem: 2, code: 'MA201', name: 'Engineering Mathematics II (ODE & Transforms)', credits: 4, daysAhead: 15 },
       { sem: 2, code: 'CS201', name: 'Object-Oriented Programming with C++', credits: 4, daysAhead: 19 },
       { sem: 2, code: 'EC202', name: 'Digital Logic & Switching Theory', credits: 3, daysAhead: 23 },
-      // Sem 3
-      { sem: 3, code: 'CS301', name: 'Data Structures & Algorithms', credits: 4, daysAhead: 12 },
-      { sem: 3, code: 'MA301', name: 'Discrete Mathematics & Graph Theory', credits: 4, daysAhead: 16 },
-      { sem: 3, code: 'CS302', name: 'Computer Organization & Architecture', credits: 3, daysAhead: 20 },
       // Sem 4
       { sem: 4, code: 'CS401', name: 'Operating Systems', credits: 4, daysAhead: 13 },
       { sem: 4, code: 'CS402', name: 'Database Management Systems', credits: 4, daysAhead: 18 },
@@ -1094,15 +1090,10 @@ export async function seedStudentUploadsIfEmpty() {
   const existing = await db.get('SELECT COUNT(*) AS count FROM student_uploads');
   if (existing && Number(existing.count) > 0) return;
 
-  const cs301 = (await db.get('SELECT id FROM subjects WHERE code = ?', ['CS301']))?.id || null;
-  const ma301 = (await db.get('SELECT id FROM subjects WHERE code = ?', ['MA301']))?.id || null;
   const cs801 = (await db.get('SELECT id FROM subjects WHERE code = ?', ['CS801']))?.id || null;
   const cs401 = (await db.get('SELECT id FROM subjects WHERE code = ?', ['CS401']))?.id || null;
 
   const samples = [
-    ['Riya Verma', 'N23CS0412', 3, cs301, 'DSA Handwritten AVL & Graph Notes (Complete Unit 3-4)', 'Step-by-step solved AVL rotations and Dijkstra trace tables from class.', 'pdf', '/uploads/sample-dsa-notes.txt', 'DSA_Unit3_4_TopperNotes.pdf', 'approved', 4.9, 24],
-    ['Karan Mehta', 'N23CS0189', 3, cs301, 'Mid-Sem 2024 Solved Paper Scan (Photo)', 'Clear photo scan of solved Mid-Sem question paper with marking scheme.', 'photo', '/uploads/sample-midsem-photo.svg', 'MidSem_2024_Solved.png', 'approved', 4.5, 14],
-    ['Ananya Reddy', 'N23CS0771', 3, ma301, 'Discrete Math Planar Graphs & Recurrence Sheet', 'Condensed 2-page formula sheet used before End-Sem.', 'other', '/uploads/sample-discrete-sheet.txt', 'Discrete_Math_Formulas.docx', 'approved', 4.2, 9],
     ['Devansh Patel', 'N22CS0315', 8, cs801, 'Transformer Attention & Backprop Solved Derivations', 'Full mathematical derivation of Scaled Dot-Product Attention.', 'pdf', '/uploads/sample-dl-notes.txt', 'CS801_Attention_Derivations.pdf', 'approved', 4.8, 19],
     ['Sneha Iyer', 'N22CS0504', 8, cs801, 'Deep Learning End-Sem 2024 Question Paper Photo', 'Scanned paper photo uploaded for batchmates.', 'photo', '/uploads/sample-dl-photo.svg', 'DL_2024_Paper.jpg', 'approved', 4.4, 11],
     ['Rohit Nair', 'N23CS0890', 4, cs401, 'OS Banker Algorithm Numericals Collection', 'Pending admin review: 10 solved Banker safety sequence examples.', 'pdf', '/uploads/sample-os-bankers.txt', 'OS_Bankers_Practice.pdf', 'pending', 0, 0],
@@ -1115,6 +1106,23 @@ export async function seedStudentUploadsIfEmpty() {
        VALUES (?, ?, 'N**********', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       row
     );
+  }
+}
+
+/**
+ * Runs one-time idempotent data migrations tracked in app_migrations.
+ */
+export async function applyOneTimeMigrations() {
+  const db = getDb();
+  const migrationKey = 'remove_seed_sem3_subjects_v1';
+  const alreadyApplied = await db.get('SELECT name FROM app_migrations WHERE name = ?', [migrationKey]);
+  if (!alreadyApplied) {
+    await db.transaction(async (tx) => {
+      await tx.run(
+        "DELETE FROM subjects WHERE semester_id = 3 AND code IN ('CS301', 'CS302', 'MA301')"
+      );
+      await tx.run('INSERT INTO app_migrations (name) VALUES (?)', [migrationKey]);
+    });
   }
 }
 

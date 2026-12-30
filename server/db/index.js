@@ -154,6 +154,9 @@ export async function initDb() {
       await pool.query(
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_status TEXT NOT NULL DEFAULT 'approved'"
       );
+      await pool.query(
+        "ALTER TABLE materials DROP CONSTRAINT IF EXISTS materials_category_check; ALTER TABLE materials ADD CONSTRAINT materials_category_check CHECK (category IN ('LMR', 'Lecture Slides', 'Topper Notes', 'Lab Manual', 'Question Bank', 'Formula Sheet', 'Only Question')); ALTER TABLE materials ALTER COLUMN description SET DEFAULT '';"
+      );
       adapterInstance = createPostgresAdapter(pool);
       console.log('Database connected: Supabase PostgreSQL');
       return adapterInstance;
@@ -188,6 +191,36 @@ export async function initDb() {
     sqliteDb.exec("ALTER TABLE users ADD COLUMN admin_status TEXT NOT NULL DEFAULT 'approved'");
   } catch {
     // Column already exists
+  }
+  // Ensure materials CHECK constraint allows 'Only Question' and description defaults to ''
+  const matSchemaRow = sqliteDb
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'materials'")
+    .get();
+  if (matSchemaRow?.sql && !matSchemaRow.sql.includes("'Only Question'")) {
+    sqliteDb.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN;
+      CREATE TABLE materials_migrated (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL CHECK (category IN ('LMR', 'Lecture Slides', 'Topper Notes', 'Lab Manual', 'Question Bank', 'Formula Sheet', 'Only Question')),
+        description TEXT NOT NULL DEFAULT '',
+        content_markdown TEXT NOT NULL DEFAULT '',
+        file_url TEXT,
+        is_lmr INTEGER NOT NULL DEFAULT 0,
+        tags TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO materials_migrated (id, semester_id, subject_id, title, category, description, content_markdown, file_url, is_lmr, tags, created_at)
+      SELECT id, semester_id, subject_id, title, category, COALESCE(description, ''), COALESCE(content_markdown, ''), file_url, is_lmr, COALESCE(tags, ''), created_at FROM materials;
+      DROP TABLE materials;
+      ALTER TABLE materials_migrated RENAME TO materials;
+      CREATE INDEX IF NOT EXISTS idx_materials_sem ON materials(semester_id, is_lmr);
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
   }
   adapterInstance = createSqliteAdapter(sqliteDb);
   console.log('Database connected: Local SQLite');

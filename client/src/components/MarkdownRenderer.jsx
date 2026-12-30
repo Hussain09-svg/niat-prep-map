@@ -14,7 +14,7 @@ function renderInline(text) {
     const token = match[0];
     if (token.startsWith('**') && token.endsWith('**')) {
       parts.push(
-        <strong key={key++} className="font-semibold text-slate-900">
+        <strong key={key++} className="font-bold text-slate-950">
           {token.slice(2, -2)}
         </strong>
       );

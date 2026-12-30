@@ -86,8 +86,8 @@ CREATE TABLE IF NOT EXISTS materials (
   semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
   subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
-  category TEXT NOT NULL CHECK (category IN ('LMR', 'Lecture Slides', 'Topper Notes', 'Lab Manual', 'Question Bank', 'Formula Sheet')),
-  description TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('LMR', 'Lecture Slides', 'Topper Notes', 'Lab Manual', 'Question Bank', 'Formula Sheet', 'Only Question')),
+  description TEXT NOT NULL DEFAULT '',
   content_markdown TEXT NOT NULL DEFAULT '',
   file_url TEXT,
   is_lmr INTEGER NOT NULL DEFAULT 0,
@@ -158,6 +158,11 @@ CREATE TABLE IF NOT EXISTS exam_countdowns (
   exam_title TEXT NOT NULL,
   exam_date TEXT NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS app_migrations (
+  name TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_subjects_sem ON subjects(semester_id);

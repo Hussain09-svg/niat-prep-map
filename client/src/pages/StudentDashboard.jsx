@@ -815,7 +815,7 @@ export default function StudentDashboard() {
                           </button>
                         </div>
                         <h3 className="mt-2 text-sm font-bold text-slate-900">{mat.title}</h3>
-                        <p className="mt-1 text-xs text-slate-600">{mat.description}</p>
+                        {mat.description ? <p className="mt-1 text-xs text-slate-600">{mat.description}</p> : null}
                         <button
                           type="button"
                           onClick={() => openMaterialReader(mat)}
@@ -854,6 +854,7 @@ export default function StudentDashboard() {
                     <option value="Lecture Slides">Lecture Slides</option>
                     <option value="Lab Manual">Lab Manual</option>
                     <option value="Question Bank">Question Bank</option>
+                    <option value="Only Question">Only Question</option>
                     <option value="LMR">LMR</option>
                     <option value="Formula Sheet">Formula Sheet</option>
                   </select>
@@ -878,7 +879,7 @@ export default function StudentDashboard() {
                             <span className="text-[11px] font-semibold text-slate-500">{mat.subject_code}</span>
                           </div>
                           <h3 className="mt-1.5 text-sm font-bold text-slate-900">{mat.title}</h3>
-                          <p className="mt-0.5 text-xs text-slate-600">{mat.description}</p>
+                          {mat.description ? <p className="mt-0.5 text-xs text-slate-600">{mat.description}</p> : null}
                         </div>
 
                         <div className="flex shrink-0 flex-col items-end gap-2">
@@ -1101,7 +1102,9 @@ export default function StudentDashboard() {
             </div>
 
             <div className="flex-1 overflow-y-auto px-6 py-5">
-              <p className="mb-4 text-sm text-slate-600">{activeMaterial.description}</p>
+              {activeMaterial.description ? (
+                <p className="mb-4 text-sm text-slate-600">{activeMaterial.description}</p>
+              ) : null}
               {activeMaterial.content_markdown ? (
                 <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                   <MarkdownRenderer content={activeMaterial.content_markdown} />
