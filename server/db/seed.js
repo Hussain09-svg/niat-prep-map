@@ -1117,3 +1117,29 @@ export async function seedStudentUploadsIfEmpty() {
     );
   }
 }
+
+/**
+ * Ensures an administrator configured via ADMIN_EMAIL & ADMIN_PASSWORD env vars
+ * exists and is approved, even when the database was already seeded earlier.
+ */
+export async function ensureConfiguredAdmin() {
+  if (!config.adminEmail || !config.adminPassword) return;
+  const db = getDb();
+  const normalizedEmail = config.adminEmail.toLowerCase();
+  const hash = bcrypt.hashSync(config.adminPassword, 10);
+  const targetDate = new Date(Date.now() + 18 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const existing = await db.get('SELECT id FROM users WHERE email = ?', [normalizedEmail]);
+  if (existing) {
+    await db.run(
+      "UPDATE users SET password_hash = ?, role = 'admin', admin_status = 'approved' WHERE id = ?",
+      [hash, existing.id]
+    );
+  } else {
+    await db.run(
+      `INSERT INTO users (name, email, password_hash, role, admin_status, selected_semester, exam_target_date)
+       VALUES (?, ?, ?, 'admin', 'approved', 3, ?)`,
+      ['Exam Cell Admin', normalizedEmail, hash, targetDate]
+    );
+  }
+}

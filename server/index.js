@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { getDb, initDb } from './db/index.js';
-import { seedDatabaseIfEmpty, seedStudentUploadsIfEmpty } from './db/seed.js';
+import { ensureConfiguredAdmin, seedDatabaseIfEmpty, seedStudentUploadsIfEmpty } from './db/seed.js';
 import authRoutes from './routes/auth.js';
 import studentRoutes from './routes/student.js';
 import adminRoutes from './routes/admin.js';
@@ -33,6 +33,7 @@ app.use('/uploads', express.static(config.uploadsDir));
 // Initialize DB (Supabase PostgreSQL if DATABASE_URL is set, otherwise local SQLite) and seed
 const db = await initDb();
 await seedDatabaseIfEmpty();
+await ensureConfiguredAdmin();
 await seedStudentUploadsIfEmpty();
 
 // Ensure sample seeded upload preview files exist on disk
