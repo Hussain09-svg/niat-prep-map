@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "description": "NIAT Prep-map — Semester-Wise PYQ Archive, Student Uploads & Admin OCR Portal",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "install:all": "npm --prefix server install && npm --prefix client install",
     "dev:server": "npm --prefix server run dev",

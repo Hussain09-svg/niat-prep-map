@@ -133,16 +133,24 @@ export async function compressImageForUpload(
  * Returns { mode: 'r2', publicUrl } or { mode: 'local', publicUrl: null }.
  */
 export async function uploadFileWithPresign(file, { semesterId = 3, folder = 'community' } = {}) {
-  const presign = await apiRequest('/api/storage/presign', {
-    method: 'POST',
-    body: {
-      filename: file.name,
-      contentType: file.type || 'application/octet-stream',
-      fileSizeBytes: file.size,
-      semesterId,
-      folder,
-    },
-  });
+  let presign;
+  try {
+    presign = await apiRequest('/api/storage/presign', {
+      method: 'POST',
+      body: {
+        filename: file.name,
+        contentType: file.type || 'application/octet-stream',
+        fileSizeBytes: file.size,
+        semesterId,
+        folder,
+      },
+    });
+  } catch (err) {
+    if (err.status === 404) {
+      return { mode: 'local', publicUrl: null };
+    }
+    throw err;
+  }
 
   if (presign.mode !== 'r2' || !presign.uploadUrl) {
     return { mode: 'local', publicUrl: null };
