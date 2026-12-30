@@ -310,6 +310,115 @@ router.patch('/questions/:id', async (req, res) => {
   res.json({ question: { ...updated, is_starred: Boolean(updated.is_starred) } });
 });
 
+router.post('/questions', async (req, res) => {
+  const {
+    semester_id,
+    subject_id,
+    paper_id = null,
+    question_number = 'Q1',
+    question_text,
+    sub_parts = [],
+    marks = 5,
+    difficulty = 'Medium',
+    topic_tag = 'Core Concept',
+    is_starred = false,
+    frequency_count = 1,
+    frequency_label = '',
+    answer_hint = '',
+  } = req.body || {};
+
+  if (!semester_id || !subject_id || !question_text || !String(question_text).trim()) {
+    return res.status(400).json({ error: 'Semester, subject, and question text are required.' });
+  }
+
+  const db = getDb();
+  const result = await db.run(
+    `INSERT INTO questions (paper_id, semester_id, subject_id, question_number, question_text, sub_parts_json, marks, difficulty, topic_tag, is_starred, frequency_count, frequency_label, answer_hint)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      paper_id ? Number(paper_id) : null,
+      Number(semester_id),
+      Number(subject_id),
+      String(question_number || 'Q1').trim(),
+      String(question_text).trim(),
+      JSON.stringify(Array.isArray(sub_parts) ? sub_parts : []),
+      Number(marks) || 5,
+      ['Easy', 'Medium', 'Hard'].includes(difficulty) ? difficulty : 'Medium',
+      String(topic_tag || 'Core Concept').trim(),
+      is_starred ? 1 : 0,
+      Number(frequency_count) || (is_starred ? 3 : 1),
+      String(frequency_label || (is_starred ? 'High Priority' : '')).trim(),
+      String(answer_hint || '').trim(),
+    ]
+  );
+
+  invalidateCache();
+  const created = await db.get(
+    `SELECT q.*, s.code AS subject_code, s.name AS subject_name
+     FROM questions q JOIN subjects s ON s.id = q.subject_id WHERE q.id = ?`,
+    [result.lastInsertRowid]
+  );
+  res.status(201).json({ question: { ...created, is_starred: Boolean(created.is_starred) } });
+});
+
+router.delete('/questions/:id', async (req, res) => {
+  const db = getDb();
+  await db.run('DELETE FROM questions WHERE id = ?', [Number(req.params.id)]);
+  invalidateCache();
+  res.json({ ok: true });
+});
+
+// Subjects CRUD
+router.post('/subjects', async (req, res) => {
+  const { semester_id, code, name, credits = 4, exam_date = null } = req.body || {};
+  if (!semester_id || !code || !String(code).trim() || !name || !String(name).trim()) {
+    return res.status(400).json({ error: 'Semester, subject code, and subject name are required.' });
+  }
+  const sem = Math.min(Math.max(Number(semester_id), 1), 8);
+  const cleanCode = String(code).trim().toUpperCase();
+  const cleanName = String(name).trim();
+
+  const db = getDb();
+  const existing = await db.get('SELECT id FROM subjects WHERE semester_id = ? AND code = ?', [sem, cleanCode]);
+  if (existing) {
+    return res.status(409).json({ error: `Subject ${cleanCode} already exists in Sem ${sem}.` });
+  }
+
+  const result = await db.run(
+    'INSERT INTO subjects (semester_id, code, name, credits, exam_date) VALUES (?, ?, ?, ?, ?)',
+    [sem, cleanCode, cleanName, Number(credits) || 4, exam_date || null]
+  );
+  invalidateCache();
+  const subject = await db.get('SELECT * FROM subjects WHERE id = ?', [result.lastInsertRowid]);
+  res.status(201).json({ subject });
+});
+
+router.delete('/subjects/:id', async (req, res) => {
+  const db = getDb();
+  await db.run('DELETE FROM subjects WHERE id = ?', [Number(req.params.id)]);
+  invalidateCache();
+  res.json({ ok: true });
+});
+
+// Local fallback file upload for Admin Study Materials (when Cloudflare R2 is not configured)
+router.post('/materials/upload', upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please select a file to upload.' });
+    }
+    const dir = path.join(config.uploadsDir, 'materials');
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const ext = path.extname(req.file.originalname || '').replace(/[^a-zA-Z0-9.]/g, '') || '.pdf';
+    const fileName = `mat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+    fs.writeFileSync(path.join(dir, fileName), req.file.buffer);
+    return res.status(201).json({ file_url: `/uploads/materials/${fileName}` });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Material file upload failed.' });
+  }
+});
+
 // Materials & LMR CRUD
 router.post('/materials', async (req, res) => {
   const {

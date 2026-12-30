@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ExternalLink,
   FileText,
+  GraduationCap,
   ListChecks,
   Plus,
   ShieldCheck,
@@ -16,13 +17,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest, resolveMediaUrl } from '../lib/api.js';
+import { compressImageForUpload, formatBytes, uploadFileWithPresign } from '../lib/imageCompress.js';
 import ExamCountdownEditor from '../components/ExamCountdownEditor.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function AdminManagePage() {
   const { user: currentUser } = useAuth();
   const [searchParams] = useSearchParams();
-  const [tab, setTab] = useState(searchParams.get('tab') || 'uploads'); // 'uploads' | 'admins' | 'countdown' | 'questions' | 'materials' | 'syllabus' | 'papers'
+  const [tab, setTab] = useState(searchParams.get('tab') || 'uploads'); // 'uploads' | 'admins' | 'subjects' | 'countdown' | 'questions' | 'materials' | 'syllabus' | 'papers'
   const [overview, setOverview] = useState({ semesters: [], subjects: [] });
   const [studentUploads, setStudentUploads] = useState([]);
   const [adminAccounts, setAdminAccounts] = useState([]);
@@ -35,6 +37,30 @@ export default function AdminManagePage() {
   const [searchQ, setSearchQ] = useState('');
   const [toast, setToast] = useState('');
 
+  // New Subject form state
+  const [subForm, setSubForm] = useState({
+    semester_id: 3,
+    code: '',
+    name: '',
+    credits: 4,
+    exam_date: '',
+  });
+
+  // New Question form state
+  const [qForm, setQForm] = useState({
+    semester_id: 3,
+    subject_id: '',
+    paper_id: '',
+    question_number: 'Q1',
+    question_text: '',
+    marks: 5,
+    difficulty: 'Medium',
+    topic_tag: '',
+    frequency_label: '',
+    answer_hint: '',
+    is_starred: true,
+  });
+
   // New Material form state
   const [matForm, setMatForm] = useState({
     semester_id: 3,
@@ -46,6 +72,8 @@ export default function AdminManagePage() {
     file_url: '',
     tags: '',
   });
+  const [matFile, setMatFile] = useState(null);
+  const [matUploading, setMatUploading] = useState(false);
 
   // New Syllabus Unit form state
   const [sylForm, setSylForm] = useState({
@@ -82,6 +110,10 @@ export default function AdminManagePage() {
       if (!matForm.subject_id && sem3Subs[0]) {
         setMatForm((f) => ({ ...f, subject_id: sem3Subs[0].id }));
         setSylForm((f) => ({ ...f, subject_id: sem3Subs[0].id }));
+      }
+      const qSubs = (ov.subjects || []).filter((s) => s.semester_id === Number(qForm.semester_id));
+      if (!qForm.subject_id && qSubs[0]) {
+        setQForm((f) => ({ ...f, subject_id: qSubs[0].id }));
       }
     } catch (err) {
       console.error(err);
@@ -124,21 +156,92 @@ export default function AdminManagePage() {
     notify('Updated frequency tag');
   }
 
-  async function handleCreateMaterial(e) {
+  async function handleCreateSubject(e) {
     e.preventDefault();
     try {
+      await apiRequest('/api/admin/subjects', {
+        method: 'POST',
+        body: subForm,
+      });
+      setSubForm((f) => ({ ...f, code: '', name: '', exam_date: '' }));
+      notify('Subject added');
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function handleDeleteSubject(id) {
+    await apiRequest(`/api/admin/subjects/${id}`, { method: 'DELETE' });
+    notify('Subject deleted');
+    loadAll();
+  }
+
+  async function handleCreateQuestion(e) {
+    e.preventDefault();
+    try {
+      await apiRequest('/api/admin/questions', {
+        method: 'POST',
+        body: {
+          ...qForm,
+          paper_id: qForm.paper_id ? Number(qForm.paper_id) : null,
+          topic_tag: qForm.topic_tag.trim() || 'Core Concept',
+        },
+      });
+      setQForm((f) => ({ ...f, question_text: '', answer_hint: '', frequency_label: '' }));
+      notify('Question added to bank');
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function handleDeleteQuestion(id) {
+    await apiRequest(`/api/admin/questions/${id}`, { method: 'DELETE' });
+    notify('Question deleted');
+    loadAll();
+  }
+
+  async function handleCreateMaterial(e) {
+    e.preventDefault();
+    setMatUploading(true);
+    try {
+      let resolvedFileUrl = matForm.file_url;
+      if (matFile) {
+        const compressed = await compressImageForUpload(matFile, {
+          maxDimension: 1800,
+          targetBytes: 400 * 1024,
+        });
+        const presign = await uploadFileWithPresign(compressed.file, {
+          semesterId: matForm.semester_id,
+          folder: 'community',
+        });
+        if (presign.mode === 'r2' && presign.publicUrl) {
+          resolvedFileUrl = presign.publicUrl;
+        } else {
+          const fd = new FormData();
+          fd.append('file', compressed.file);
+          const up = await apiRequest('/api/admin/materials/upload', { method: 'POST', body: fd });
+          resolvedFileUrl = up.file_url;
+        }
+      }
+
       await apiRequest('/api/admin/materials', {
         method: 'POST',
         body: {
           ...matForm,
+          file_url: resolvedFileUrl || null,
           is_lmr: matForm.category === 'LMR' || matForm.category === 'Formula Sheet',
         },
       });
       setMatForm((f) => ({ ...f, title: '', description: '', content_markdown: '', file_url: '', tags: '' }));
+      setMatFile(null);
       notify('Study Material / LMR published');
       loadAll();
     } catch (err) {
       notify(err.message);
+    } finally {
+      setMatUploading(false);
     }
   }
 
@@ -242,6 +345,11 @@ export default function AdminManagePage() {
 
   const matSubjects = overview.subjects.filter((s) => s.semester_id === Number(matForm.semester_id));
   const sylSubjects = overview.subjects.filter((s) => s.semester_id === Number(sylForm.semester_id));
+  const qSubjects = overview.subjects.filter((s) => s.semester_id === Number(qForm.semester_id));
+  const qPapers = papers.filter((p) => String(p.subject_id) === String(qForm.subject_id));
+  const visibleSubjects = filterSem
+    ? overview.subjects.filter((s) => s.semester_id === Number(filterSem))
+    : overview.subjects;
   const pendingCount = studentUploads.filter((u) => u.status === 'pending').length;
   const pendingAdminCount = adminAccounts.filter((a) => a.admin_status === 'pending').length;
 
@@ -286,11 +394,12 @@ export default function AdminManagePage() {
         {[
           { id: 'uploads', label: `Student Uploads (${pendingCount} pending)`, icon: UploadCloud },
           { id: 'admins', label: `Admin Approvals (${pendingAdminCount} pending)`, icon: ShieldCheck },
-          { id: 'countdown', label: 'Exam Countdown', icon: CalendarClock },
+          { id: 'subjects', label: 'Subjects', icon: GraduationCap },
           { id: 'questions', label: 'Questions & Star Priority', icon: Star },
           { id: 'materials', label: 'Materials & LMR Notes', icon: BookOpen },
           { id: 'syllabus', label: 'Syllabus Units', icon: ListChecks },
           { id: 'papers', label: 'Papers & Drafts', icon: FileText },
+          { id: 'countdown', label: 'Exam Countdown', icon: CalendarClock },
         ].map((t) => {
           const Icon = t.icon;
           const active = tab === t.id;
@@ -492,66 +601,347 @@ export default function AdminManagePage() {
         </div>
       )}
 
-      {/* Tab 1: Questions & Star Priority */}
-      {tab === 'questions' && (
-        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs">
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <input
-              type="search"
-              value={searchQ}
-              onChange={(e) => setSearchQ(e.target.value)}
-              placeholder="Search question text or topic..."
-              className="h-10 w-full max-w-md rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm"
-            />
-            <span className="text-xs font-semibold text-slate-500">{questions.length} questions</span>
-          </div>
+      {/* Tab: Subjects Manager */}
+      {tab === 'subjects' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <form
+            onSubmit={handleCreateSubject}
+            className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5"
+          >
+            <h2 className="text-base font-bold text-slate-900">Add New Subject</h2>
 
-          <div className="space-y-3">
-            {questions.map((q) => (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Semester</label>
+                <select
+                  value={subForm.semester_id}
+                  onChange={(e) => setSubForm((f) => ({ ...f, semester_id: Number(e.target.value) }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+                >
+                  {Array.from({ length: 8 }, (_, i) => (
+                    <option key={i + 1} value={i + 1}>
+                      Sem {i + 1}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Subject Code</label>
+                <input
+                  type="text"
+                  required
+                  value={subForm.code}
+                  onChange={(e) => setSubForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
+                  placeholder="e.g. CS305"
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm font-bold uppercase"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Subject Name</label>
+              <input
+                type="text"
+                required
+                value={subForm.name}
+                onChange={(e) => setSubForm((f) => ({ ...f, name: e.target.value }))}
+                placeholder="e.g. Computer Graphics & Visualization"
+                className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Credits</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={6}
+                  value={subForm.credits}
+                  onChange={(e) => setSubForm((f) => ({ ...f, credits: Number(e.target.value) }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Exam Date (Optional)</label>
+                <input
+                  type="date"
+                  value={subForm.exam_date}
+                  onChange={(e) => setSubForm((f) => ({ ...f, exam_date: e.target.value }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Subject</span>
+            </button>
+          </form>
+
+          <div className="space-y-3 lg:col-span-7">
+            {visibleSubjects.map((s) => (
               <div
-                key={q.id}
-                className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4 sm:flex-row sm:items-center"
+                key={s.id}
+                className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="rounded-md bg-slate-900 px-2 py-0.5 font-bold text-white">
-                      {q.subject_code} · {q.question_number}
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700">
+                      Sem {s.semester_id} · {s.code}
                     </span>
-                    <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
-                      {q.topic_tag}
-                    </span>
-                    <span className="font-semibold text-slate-500">{q.marks}M</span>
+                    <span className="text-xs font-semibold text-slate-500">{s.credits} Credits</span>
                   </div>
-                  <p className="mt-1.5 text-sm text-slate-800">{q.question_text}</p>
+                  <h3 className="mt-1 text-sm font-bold text-slate-900">{s.name}</h3>
                 </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  <input
-                    type="text"
-                    defaultValue={q.frequency_label || ''}
-                    placeholder="e.g. Asked 5x"
-                    onBlur={(e) => {
-                      if (e.target.value !== (q.frequency_label || '')) {
-                        handleUpdateFreqLabel(q, e.target.value);
-                      }
-                    }}
-                    className="h-9 w-28 rounded-xl border border-slate-200 bg-white px-2.5 text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStar(q)}
-                    className={`inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold transition ${
-                      q.is_starred
-                        ? 'bg-amber-500 text-white'
-                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-amber-50'
-                    }`}
-                  >
-                    <Star className={`h-3.5 w-3.5 ${q.is_starred ? 'fill-white' : ''}`} />
-                    <span>{q.is_starred ? 'Starred' : 'Star'}</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSubject(s.id)}
+                  aria-label={`Delete ${s.name}`}
+                  className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 1: Questions & Star Priority */}
+      {tab === 'questions' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <form
+            onSubmit={handleCreateQuestion}
+            className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5"
+          >
+            <h2 className="text-base font-bold text-slate-900">Add New Question</h2>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Semester</label>
+                <select
+                  value={qForm.semester_id}
+                  onChange={(e) => {
+                    const sem = Number(e.target.value);
+                    const firstSub = overview.subjects.find((s) => s.semester_id === sem);
+                    setQForm((f) => ({ ...f, semester_id: sem, subject_id: firstSub?.id || '', paper_id: '' }));
+                  }}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+                >
+                  {Array.from({ length: 8 }, (_, i) => (
+                    <option key={i + 1} value={i + 1}>
+                      Sem {i + 1}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Subject</label>
+                <select
+                  required
+                  value={qForm.subject_id}
+                  onChange={(e) => setQForm((f) => ({ ...f, subject_id: e.target.value, paper_id: '' }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+                >
+                  {qSubjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} · {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Link to Question Paper (Optional)
+              </label>
+              <select
+                value={qForm.paper_id}
+                onChange={(e) => setQForm((f) => ({ ...f, paper_id: e.target.value }))}
+                className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs"
+              >
+                <option value="">Standalone Star / Practice Question</option>
+                {qPapers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Q. No</label>
+                <input
+                  type="text"
+                  required
+                  value={qForm.question_number}
+                  onChange={(e) => setQForm((f) => ({ ...f, question_number: e.target.value }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Marks</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={qForm.marks}
+                  onChange={(e) => setQForm((f) => ({ ...f, marks: Number(e.target.value) }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Difficulty</label>
+                <select
+                  value={qForm.difficulty}
+                  onChange={(e) => setQForm((f) => ({ ...f, difficulty: e.target.value }))}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs"
+                >
+                  <option value="Easy">Easy</option>
+                  <option value="Medium">Medium</option>
+                  <option value="Hard">Hard</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Question Text</label>
+              <textarea
+                rows={3}
+                required
+                value={qForm.question_text}
+                onChange={(e) => setQForm((f) => ({ ...f, question_text: e.target.value }))}
+                placeholder="Enter full exam question..."
+                className="w-full rounded-xl border border-slate-200 p-3 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Topic Tag</label>
+                <input
+                  type="text"
+                  value={qForm.topic_tag}
+                  onChange={(e) => setQForm((f) => ({ ...f, topic_tag: e.target.value }))}
+                  placeholder="e.g. AVL Trees"
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Frequency Badge</label>
+                <input
+                  type="text"
+                  value={qForm.frequency_label}
+                  onChange={(e) => setQForm((f) => ({ ...f, frequency_label: e.target.value }))}
+                  placeholder="e.g. Asked 5x"
+                  className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Answer Hint (Optional)</label>
+              <input
+                type="text"
+                value={qForm.answer_hint}
+                onChange={(e) => setQForm((f) => ({ ...f, answer_hint: e.target.value }))}
+                placeholder="Key formula or approach hint"
+                className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs"
+              />
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+              <input
+                type="checkbox"
+                checked={qForm.is_starred}
+                onChange={(e) => setQForm((f) => ({ ...f, is_starred: e.target.checked }))}
+                className="h-4 w-4 accent-amber-500"
+              />
+              <span>Mark as Star / Must-Solve Question</span>
+            </label>
+
+            <button
+              type="submit"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Question</span>
+            </button>
+          </form>
+
+          <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-7">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <input
+                type="search"
+                value={searchQ}
+                onChange={(e) => setSearchQ(e.target.value)}
+                placeholder="Search question text or topic..."
+                className="h-10 w-full max-w-md rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm"
+              />
+              <span className="text-xs font-semibold text-slate-500">{questions.length} questions</span>
+            </div>
+
+            <div className="space-y-3">
+              {questions.map((q) => (
+                <div
+                  key={q.id}
+                  className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4 sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="rounded-md bg-slate-900 px-2 py-0.5 font-bold text-white">
+                        {q.subject_code} · {q.question_number}
+                      </span>
+                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
+                        {q.topic_tag}
+                      </span>
+                      <span className="font-semibold text-slate-500">{q.marks}M</span>
+                    </div>
+                    <p className="mt-1.5 text-sm text-slate-800">{q.question_text}</p>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <input
+                      type="text"
+                      defaultValue={q.frequency_label || ''}
+                      placeholder="e.g. Asked 5x"
+                      onBlur={(e) => {
+                        if (e.target.value !== (q.frequency_label || '')) {
+                          handleUpdateFreqLabel(q, e.target.value);
+                        }
+                      }}
+                      className="h-9 w-24 rounded-xl border border-slate-200 bg-white px-2.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleToggleStar(q)}
+                      className={`inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                        q.is_starred
+                          ? 'bg-amber-500 text-white'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-amber-50'
+                      }`}
+                    >
+                      <Star className={`h-3.5 w-3.5 ${q.is_starred ? 'fill-white' : ''}`} />
+                      <span>{q.is_starred ? 'Starred' : 'Star'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteQuestion(q.id)}
+                      aria-label="Delete question"
+                      className="rounded-xl p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}
@@ -655,6 +1045,23 @@ export default function AdminManagePage() {
             </div>
 
             <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Upload PDF / Photo / Document (Optional)
+              </label>
+              <input
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.ppt,.pptx,.txt"
+                onChange={(e) => setMatFile(e.target.files?.[0] || null)}
+                className="block w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-indigo-700"
+              />
+              {matFile && (
+                <p className="mt-1 text-[11px] font-medium text-indigo-700">
+                  Selected: {matFile.name} ({formatBytes(matFile.size)})
+                </p>
+              )}
+            </div>
+
+            <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600">External PDF URL (Optional)</label>
               <input
                 type="url"
@@ -667,10 +1074,11 @@ export default function AdminManagePage() {
 
             <button
               type="submit"
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+              disabled={matUploading}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               <Plus className="h-4 w-4" />
-              <span>Publish Material</span>
+              <span>{matUploading ? 'Uploading & Publishing...' : 'Publish Material'}</span>
             </button>
           </form>
 
