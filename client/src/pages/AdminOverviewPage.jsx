@@ -7,6 +7,7 @@ import {
   HelpCircle,
   ListChecks,
   ScanText,
+  UserCheck,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 import ExamCountdownEditor from '../components/ExamCountdownEditor.jsx';
@@ -81,6 +82,23 @@ export default function AdminOverviewPage() {
           );
         })}
       </div>
+
+      {data.stats.pendingAdmins > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-3.5">
+          <div className="flex items-center gap-2.5 text-sm font-semibold text-amber-900">
+            <UserCheck className="h-5 w-5 text-amber-600" />
+            <span>
+              {data.stats.pendingAdmins} new admin account request{data.stats.pendingAdmins > 1 ? 's' : ''} awaiting your approval.
+            </span>
+          </div>
+          <Link
+            to="/admin/manage?tab=admins"
+            className="rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700"
+          >
+            Review Admin Requests &rarr;
+          </Link>
+        </div>
+      )}
 
       <ExamCountdownEditor />
 

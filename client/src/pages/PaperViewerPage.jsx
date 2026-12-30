@@ -13,7 +13,7 @@ import {
   Star,
 } from 'lucide-react';
 import Navbar from '../components/Navbar.jsx';
-import { apiRequest } from '../lib/api.js';
+import { apiRequest, resolveMediaUrl } from '../lib/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function PaperViewerPage() {
@@ -142,7 +142,7 @@ export default function PaperViewerPage() {
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-3">
               <p className="mb-2 text-xs font-bold text-slate-600">Original Digitized Exam Scan</p>
               <img
-                src={paper.source_image_url}
+                src={resolveMediaUrl(paper.source_image_url)}
                 alt={`Scanned paper for ${paper.title}`}
                 className="max-h-96 w-full rounded-xl bg-slate-100 object-contain"
               />

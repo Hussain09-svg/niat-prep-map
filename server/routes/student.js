@@ -5,6 +5,7 @@ import multer from 'multer';
 import { getDb, parseJsonSafe } from '../db/index.js';
 import { optionalAuth, requireAuth } from '../middleware/auth.js';
 import { config } from '../config.js';
+import { invalidateCache, withCache } from '../lib/cache.js';
 
 const router = express.Router();
 
@@ -16,10 +17,7 @@ const communityUpload = multer({
 function detectUploadType(mimeType = '', originalName = '') {
   const lower = `${mimeType} ${originalName}`.toLowerCase();
   if (lower.includes('pdf')) return 'pdf';
-  if (
-    mimeType.startsWith('image/') ||
-    /\.(png|jpe?g|webp|gif|bmp)$/i.test(originalName)
-  ) {
+  if (mimeType.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(originalName)) {
     return 'photo';
   }
   return 'other';
@@ -33,68 +31,91 @@ function maskNiatId(niatId) {
 
 router.use(optionalAuth);
 
-// Bootstrap metadata: semesters, subjects, and quick stats for selected semester
-router.get('/bootstrap', (req, res) => {
+// Bootstrap metadata: semesters, subjects, countdown, and quick stats for selected semester
+router.get('/bootstrap', async (req, res) => {
   const db = getDb();
   const semester = Number(req.query.semester) || req.user?.selected_semester || 3;
 
-  const semesters = db.prepare('SELECT * FROM semesters ORDER BY id ASC').all();
-  const subjects = db
-    .prepare('SELECT * FROM subjects WHERE semester_id = ? ORDER BY code ASC')
-    .all(semester);
+  const publicData = await withCache(`bootstrap:${semester}`, 60_000, async () => {
+    const semesters = await db.query('SELECT * FROM semesters ORDER BY id ASC');
+    const subjects = await db.query('SELECT * FROM subjects WHERE semester_id = ? ORDER BY code ASC', [semester]);
 
-  const pyqCount = db
-    .prepare("SELECT COUNT(*) AS count FROM papers WHERE semester_id = ? AND status = 'published'")
-    .get(semester).count;
+    const pyqCount = Number(
+      (await db.get("SELECT COUNT(*) AS count FROM papers WHERE semester_id = ? AND status = 'published'", [semester]))
+        ?.count || 0
+    );
+    const starredCount = Number(
+      (await db.get('SELECT COUNT(*) AS count FROM questions WHERE semester_id = ? AND is_starred = 1', [semester]))
+        ?.count || 0
+    );
+    const materialsCount = Number(
+      (await db.get('SELECT COUNT(*) AS count FROM materials WHERE semester_id = ?', [semester]))?.count || 0
+    );
+    const approvedUploadsCount = Number(
+      (
+        await db.get("SELECT COUNT(*) AS count FROM student_uploads WHERE semester_id = ? AND status = 'approved'", [
+          semester,
+        ])
+      )?.count || 0
+    );
 
-  const starredCount = db
-    .prepare('SELECT COUNT(*) AS count FROM questions WHERE semester_id = ? AND is_starred = 1')
-    .get(semester).count;
+    const customCountdown = await db.get(
+      'SELECT semester_id, exam_title, exam_date, updated_at FROM exam_countdowns WHERE semester_id = ?',
+      [semester]
+    );
 
-  const materialsCount = db
-    .prepare('SELECT COUNT(*) AS count FROM materials WHERE semester_id = ?')
-    .get(semester).count;
+    const examCountdown = customCountdown || {
+      semester_id: semester,
+      exam_title: subjects[0]?.name || 'End-Semester Examinations',
+      exam_date: subjects[0]?.exam_date || new Date(Date.now() + 18 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    };
 
-  const approvedUploadsCount = db
-    .prepare("SELECT COUNT(*) AS count FROM student_uploads WHERE semester_id = ? AND status = 'approved'")
-    .get(semester).count;
-
-  const customCountdown = db
-    .prepare('SELECT semester_id, exam_title, exam_date, updated_at FROM exam_countdowns WHERE semester_id = ?')
-    .get(semester);
-
-  const examCountdown = customCountdown || {
-    semester_id: semester,
-    exam_title: subjects[0]?.name || 'End-Semester Examinations',
-    exam_date: subjects[0]?.exam_date || new Date(Date.now() + 18 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
-  };
+    return {
+      semester,
+      semesters,
+      subjects,
+      examCountdown,
+      baseStats: {
+        pyqCount,
+        starredCount,
+        materialsCount,
+        approvedUploadsCount,
+      },
+    };
+  });
 
   let userStarredCount = 0;
   let userMaterialsDone = 0;
   let userRevisionDeckCount = 0;
 
   if (req.user) {
-    userStarredCount = db
-      .prepare("SELECT COUNT(*) AS count FROM bookmarks WHERE user_id = ? AND deck_type = 'star'")
-      .get(req.user.id).count;
-    userMaterialsDone = db
-      .prepare("SELECT COUNT(*) AS count FROM bookmarks WHERE user_id = ? AND deck_type = 'material_done'")
-      .get(req.user.id).count;
-    userRevisionDeckCount = db
-      .prepare("SELECT COUNT(*) AS count FROM bookmarks WHERE user_id = ? AND deck_type = 'revision_deck'")
-      .get(req.user.id).count;
+    userStarredCount = Number(
+      (await db.get("SELECT COUNT(*) AS count FROM bookmarks WHERE user_id = ? AND deck_type = 'star'", [req.user.id]))
+        ?.count || 0
+    );
+    userMaterialsDone = Number(
+      (
+        await db.get("SELECT COUNT(*) AS count FROM bookmarks WHERE user_id = ? AND deck_type = 'material_done'", [
+          req.user.id,
+        ])
+      )?.count || 0
+    );
+    userRevisionDeckCount = Number(
+      (
+        await db.get("SELECT COUNT(*) AS count FROM bookmarks WHERE user_id = ? AND deck_type = 'revision_deck'", [
+          req.user.id,
+        ])
+      )?.count || 0
+    );
   }
 
   res.json({
-    semester,
-    semesters,
-    subjects,
-    examCountdown,
+    semester: publicData.semester,
+    semesters: publicData.semesters,
+    subjects: publicData.subjects,
+    examCountdown: publicData.examCountdown,
     stats: {
-      pyqCount,
-      starredCount,
-      materialsCount,
-      approvedUploadsCount,
+      ...publicData.baseStats,
       userStarredCount,
       userMaterialsDone,
       userRevisionDeckCount,
@@ -103,78 +124,79 @@ router.get('/bootstrap', (req, res) => {
 });
 
 // List published PYQ papers with filters
-router.get('/papers', (req, res) => {
+router.get('/papers', async (req, res) => {
   const db = getDb();
   const { semester, subjectId, year, examType, q } = req.query;
 
-  const conditions = ["p.status = 'published'"];
-  const params = [];
+  const cacheKey = `papers:${semester || ''}:${subjectId || ''}:${year || ''}:${examType || ''}:${q || ''}`;
+  const papers = await withCache(cacheKey, 60_000, async () => {
+    const conditions = ["p.status = 'published'"];
+    const params = [];
 
-  if (semester) {
-    conditions.push('p.semester_id = ?');
-    params.push(Number(semester));
-  }
-  if (subjectId) {
-    conditions.push('p.subject_id = ?');
-    params.push(Number(subjectId));
-  }
-  if (year) {
-    conditions.push('p.year = ?');
-    params.push(Number(year));
-  }
-  if (examType) {
-    conditions.push('p.exam_type = ?');
-    params.push(String(examType));
-  }
-  if (q) {
-    conditions.push('(p.title LIKE ? OR s.name LIKE ? OR s.code LIKE ?)');
-    const like = `%${String(q).trim()}%`;
-    params.push(like, like, like);
-  }
+    if (semester) {
+      conditions.push('p.semester_id = ?');
+      params.push(Number(semester));
+    }
+    if (subjectId) {
+      conditions.push('p.subject_id = ?');
+      params.push(Number(subjectId));
+    }
+    if (year) {
+      conditions.push('p.year = ?');
+      params.push(Number(year));
+    }
+    if (examType) {
+      conditions.push('p.exam_type = ?');
+      params.push(String(examType));
+    }
+    if (q) {
+      conditions.push('(p.title LIKE ? OR s.name LIKE ? OR s.code LIKE ?)');
+      const like = `%${String(q).trim()}%`;
+      params.push(like, like, like);
+    }
 
-  const sql = `
-    SELECT p.*, s.code AS subject_code, s.name AS subject_name,
-      (SELECT COUNT(*) FROM questions q WHERE q.paper_id = p.id) AS question_count,
-      (SELECT COUNT(*) FROM questions q WHERE q.paper_id = p.id AND q.is_starred = 1) AS starred_count
-    FROM papers p
-    JOIN subjects s ON s.id = p.subject_id
-    WHERE ${conditions.join(' AND ')}
-    ORDER BY p.year DESC, p.exam_type ASC, p.id DESC
-  `;
+    const sql = `
+      SELECT p.*, s.code AS subject_code, s.name AS subject_name,
+        (SELECT COUNT(*) FROM questions q WHERE q.paper_id = p.id) AS question_count,
+        (SELECT COUNT(*) FROM questions q WHERE q.paper_id = p.id AND q.is_starred = 1) AS starred_count
+      FROM papers p
+      JOIN subjects s ON s.id = p.subject_id
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY p.year DESC, p.exam_type ASC, p.id DESC
+    `;
+    return db.query(sql, params);
+  });
 
-  const papers = db.prepare(sql).all(...params);
   res.json({ papers });
 });
 
-// Single paper + structured questions for Split-Screen Viewer
-router.get('/papers/:paperId', (req, res) => {
+// Single paper + structured questions
+router.get('/papers/:paperId', async (req, res) => {
   const db = getDb();
   const paperId = Number(req.params.paperId);
 
-  const paper = db
-    .prepare(
-      `SELECT p.*, s.code AS subject_code, s.name AS subject_name, sem.short_name AS semester_short
-       FROM papers p
-       JOIN subjects s ON s.id = p.subject_id
-       JOIN semesters sem ON sem.id = p.semester_id
-       WHERE p.id = ?`
-    )
-    .get(paperId);
+  const paper = await db.get(
+    `SELECT p.*, s.code AS subject_code, s.name AS subject_name, sem.short_name AS semester_short
+     FROM papers p
+     JOIN subjects s ON s.id = p.subject_id
+     JOIN semesters sem ON sem.id = p.semester_id
+     WHERE p.id = ?`,
+    [paperId]
+  );
 
   if (!paper) {
     return res.status(404).json({ error: 'Question paper not found.' });
   }
 
-  const rawQuestions = db
-    .prepare('SELECT * FROM questions WHERE paper_id = ? ORDER BY id ASC')
-    .all(paperId);
+  const rawQuestions = await db.query('SELECT * FROM questions WHERE paper_id = ? ORDER BY id ASC', [paperId]);
 
   const userStarSet = new Set();
   const userDeckSet = new Set();
   if (req.user) {
-    const bms = db
-      .prepare('SELECT question_id, deck_type FROM bookmarks WHERE user_id = ? AND question_id IS NOT NULL')
-      .all(req.user.id);
+    const bms = await db.query(
+      'SELECT question_id, deck_type FROM bookmarks WHERE user_id = ? AND question_id IS NOT NULL',
+      [req.user.id]
+    );
     for (const b of bms) {
       if (b.deck_type === 'star') userStarSet.add(b.question_id);
       if (b.deck_type === 'revision_deck') userDeckSet.add(b.question_id);
@@ -193,7 +215,7 @@ router.get('/papers/:paperId', (req, res) => {
 });
 
 // Star Questions (Must-Solve)
-router.get('/star-questions', (req, res) => {
+router.get('/star-questions', async (req, res) => {
   const db = getDb();
   const { semester, subjectId, q } = req.query;
 
@@ -201,7 +223,8 @@ router.get('/star-questions', (req, res) => {
   const params = [];
 
   if (req.user) {
-    conditions[0] += ' OR EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = ? AND b.question_id = q.id AND b.deck_type = \'star\'))';
+    conditions[0] +=
+      " OR EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = ? AND b.question_id = q.id AND b.deck_type = 'star'))";
     params.push(req.user.id);
   } else {
     conditions[0] += ')';
@@ -221,16 +244,15 @@ router.get('/star-questions', (req, res) => {
     params.push(like, like, like);
   }
 
-  const rows = db
-    .prepare(
-      `SELECT q.*, s.code AS subject_code, s.name AS subject_name, p.title AS paper_title, p.year, p.exam_type
-       FROM questions q
-       JOIN subjects s ON s.id = q.subject_id
-       LEFT JOIN papers p ON p.id = q.paper_id
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY q.frequency_count DESC, q.marks DESC, q.id ASC`
-    )
-    .all(...params);
+  const rows = await db.query(
+    `SELECT q.*, s.code AS subject_code, s.name AS subject_name, p.title AS paper_title, p.year, p.exam_type
+     FROM questions q
+     JOIN subjects s ON s.id = q.subject_id
+     LEFT JOIN papers p ON p.id = q.paper_id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY q.frequency_count DESC, q.marks DESC, q.id ASC`,
+    params
+  );
 
   const questions = rows.map((row) => ({
     ...row,
@@ -242,7 +264,7 @@ router.get('/star-questions', (req, res) => {
 });
 
 // Study Materials & Last-Minute Revision (LMR)
-router.get('/materials', (req, res) => {
+router.get('/materials', async (req, res) => {
   const db = getDb();
   const { semester, subjectId, category, lmrOnly, q } = req.query;
 
@@ -270,21 +292,21 @@ router.get('/materials', (req, res) => {
     params.push(like, like, like);
   }
 
-  const rows = db
-    .prepare(
-      `SELECT m.*, s.code AS subject_code, s.name AS subject_name
-       FROM materials m
-       JOIN subjects s ON s.id = m.subject_id
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY m.is_lmr DESC, m.id DESC`
-    )
-    .all(...params);
+  const rows = await db.query(
+    `SELECT m.*, s.code AS subject_code, s.name AS subject_name
+     FROM materials m
+     JOIN subjects s ON s.id = m.subject_id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY m.is_lmr DESC, m.id DESC`,
+    params
+  );
 
   const doneSet = new Set();
   if (req.user) {
-    const bms = db
-      .prepare("SELECT material_id FROM bookmarks WHERE user_id = ? AND deck_type = 'material_done'")
-      .all(req.user.id);
+    const bms = await db.query(
+      "SELECT material_id FROM bookmarks WHERE user_id = ? AND deck_type = 'material_done'",
+      [req.user.id]
+    );
     bms.forEach((b) => doneSet.add(b.material_id));
   }
 
@@ -298,7 +320,7 @@ router.get('/materials', (req, res) => {
 });
 
 // Syllabus units + progress
-router.get('/syllabus', (req, res) => {
+router.get('/syllabus', async (req, res) => {
   const db = getDb();
   const { semester, subjectId } = req.query;
 
@@ -313,21 +335,21 @@ router.get('/syllabus', (req, res) => {
     params.push(Number(subjectId));
   }
 
-  const rows = db
-    .prepare(
-      `SELECT u.*, s.code AS subject_code, s.name AS subject_name
-       FROM syllabus_units u
-       JOIN subjects s ON s.id = u.subject_id
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY s.code ASC, u.unit_number ASC`
-    )
-    .all(...params);
+  const rows = await db.query(
+    `SELECT u.*, s.code AS subject_code, s.name AS subject_name
+     FROM syllabus_units u
+     JOIN subjects s ON s.id = u.subject_id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY s.code ASC, u.unit_number ASC`,
+    params
+  );
 
   const completedMap = new Set();
   if (req.user) {
-    const prog = db
-      .prepare('SELECT unit_id, topic_id FROM syllabus_progress WHERE user_id = ? AND completed = 1')
-      .all(req.user.id);
+    const prog = await db.query(
+      'SELECT unit_id, topic_id FROM syllabus_progress WHERE user_id = ? AND completed = 1',
+      [req.user.id]
+    );
     prog.forEach((p) => completedMap.add(`${p.unit_id}:${p.topic_id}`));
   }
 
@@ -341,10 +363,7 @@ router.get('/syllabus', (req, res) => {
       if (done) completedTopics += 1;
       return { ...t, completed: done };
     });
-    return {
-      ...u,
-      topics,
-    };
+    return { ...u, topics };
   });
 
   const progressPercent = totalTopics > 0 ? Math.round((completedTopics / totalTopics) * 100) : 0;
@@ -352,7 +371,7 @@ router.get('/syllabus', (req, res) => {
 });
 
 // Toggle syllabus topic completion
-router.post('/syllabus/toggle', requireAuth, (req, res) => {
+router.post('/syllabus/toggle', requireAuth, async (req, res) => {
   const { unitId, topicId, completed } = req.body || {};
   if (!unitId || !topicId) {
     return res.status(400).json({ error: 'unitId and topicId are required.' });
@@ -360,41 +379,40 @@ router.post('/syllabus/toggle', requireAuth, (req, res) => {
   const db = getDb();
   const nextVal = completed ? 1 : 0;
 
-  db.prepare(
+  await db.run(
     `INSERT INTO syllabus_progress (user_id, unit_id, topic_id, completed, updated_at)
      VALUES (?, ?, ?, ?, datetime('now'))
-     ON CONFLICT(user_id, unit_id, topic_id) DO UPDATE SET completed = excluded.completed, updated_at = datetime('now')`
-  ).run(req.user.id, Number(unitId), String(topicId), nextVal);
+     ON CONFLICT(user_id, unit_id, topic_id) DO UPDATE SET completed = excluded.completed, updated_at = datetime('now')`,
+    [req.user.id, Number(unitId), String(topicId), nextVal]
+  );
 
   res.json({ ok: true, unitId: Number(unitId), topicId: String(topicId), completed: Boolean(nextVal) });
 });
 
 // Bookmarks / Revision Deck
-router.get('/bookmarks', requireAuth, (req, res) => {
+router.get('/bookmarks', requireAuth, async (req, res) => {
   const db = getDb();
-  const questions = db
-    .prepare(
-      `SELECT b.id AS bookmark_id, b.deck_type, b.note, b.created_at AS bookmarked_at,
-              q.*, s.code AS subject_code, s.name AS subject_name, p.title AS paper_title
-       FROM bookmarks b
-       JOIN questions q ON q.id = b.question_id
-       JOIN subjects s ON s.id = q.subject_id
-       LEFT JOIN papers p ON p.id = q.paper_id
-       WHERE b.user_id = ? AND b.question_id IS NOT NULL
-       ORDER BY b.id DESC`
-    )
-    .all(req.user.id)
-    .map((row) => ({ ...row, sub_parts: parseJsonSafe(row.sub_parts_json, []) }));
+  const rows = await db.query(
+    `SELECT b.id AS bookmark_id, b.deck_type, b.note, b.created_at AS bookmarked_at,
+            q.*, s.code AS subject_code, s.name AS subject_name, p.title AS paper_title
+     FROM bookmarks b
+     JOIN questions q ON q.id = b.question_id
+     JOIN subjects s ON s.id = q.subject_id
+     LEFT JOIN papers p ON p.id = q.paper_id
+     WHERE b.user_id = ? AND b.question_id IS NOT NULL
+     ORDER BY b.id DESC`,
+    [req.user.id]
+  );
+  const questions = rows.map((row) => ({ ...row, sub_parts: parseJsonSafe(row.sub_parts_json, []) }));
 
-  const materialDoneIds = db
-    .prepare("SELECT material_id FROM bookmarks WHERE user_id = ? AND deck_type = 'material_done'")
-    .all(req.user.id)
-    .map((r) => r.material_id);
+  const materialDoneIds = (
+    await db.query("SELECT material_id FROM bookmarks WHERE user_id = ? AND deck_type = 'material_done'", [req.user.id])
+  ).map((r) => r.material_id);
 
   res.json({ questions, materialDoneIds });
 });
 
-router.post('/bookmarks/toggle', requireAuth, (req, res) => {
+router.post('/bookmarks/toggle', requireAuth, async (req, res) => {
   const { questionId, materialId, deckType = 'star', note = '' } = req.body || {};
   if (!questionId && !materialId) {
     return res.status(400).json({ error: 'questionId or materialId is required.' });
@@ -402,79 +420,83 @@ router.post('/bookmarks/toggle', requireAuth, (req, res) => {
 
   const db = getDb();
   const existing = questionId
-    ? db
-        .prepare('SELECT id FROM bookmarks WHERE user_id = ? AND question_id = ? AND deck_type = ?')
-        .get(req.user.id, Number(questionId), deckType)
-    : db
-        .prepare('SELECT id FROM bookmarks WHERE user_id = ? AND material_id = ? AND deck_type = ?')
-        .get(req.user.id, Number(materialId), deckType);
+    ? await db.get('SELECT id FROM bookmarks WHERE user_id = ? AND question_id = ? AND deck_type = ?', [
+        req.user.id,
+        Number(questionId),
+        deckType,
+      ])
+    : await db.get('SELECT id FROM bookmarks WHERE user_id = ? AND material_id = ? AND deck_type = ?', [
+        req.user.id,
+        Number(materialId),
+        deckType,
+      ]);
 
   if (existing) {
-    db.prepare('DELETE FROM bookmarks WHERE id = ?').run(existing.id);
+    await db.run('DELETE FROM bookmarks WHERE id = ?', [existing.id]);
     return res.json({ active: false, deckType });
   }
 
-  db.prepare(
-    'INSERT INTO bookmarks (user_id, question_id, material_id, deck_type, note) VALUES (?, ?, ?, ?, ?)'
-  ).run(req.user.id, questionId ? Number(questionId) : null, materialId ? Number(materialId) : null, deckType, note);
+  await db.run('INSERT INTO bookmarks (user_id, question_id, material_id, deck_type, note) VALUES (?, ?, ?, ?, ?)', [
+    req.user.id,
+    questionId ? Number(questionId) : null,
+    materialId ? Number(materialId) : null,
+    deckType,
+    note,
+  ]);
 
   return res.json({ active: true, deckType });
 });
 
-// Global search across papers, questions, materials, and subjects
-router.get('/search', (req, res) => {
+// Global search across papers, questions, materials, and approved student uploads
+router.get('/search', async (req, res) => {
   const db = getDb();
   const query = String(req.query.q || '').trim();
   if (!query) {
-    return res.json({ papers: [], questions: [], materials: [] });
+    return res.json({ papers: [], questions: [], materials: [], uploads: [] });
   }
   const like = `%${query}%`;
 
-  const papers = db
-    .prepare(
-      `SELECT p.*, s.code AS subject_code, s.name AS subject_name
-       FROM papers p JOIN subjects s ON s.id = p.subject_id
-       WHERE p.status = 'published' AND (p.title LIKE ? OR s.code LIKE ? OR s.name LIKE ?)
-       LIMIT 6`
-    )
-    .all(like, like, like);
+  const papers = await db.query(
+    `SELECT p.*, s.code AS subject_code, s.name AS subject_name
+     FROM papers p JOIN subjects s ON s.id = p.subject_id
+     WHERE p.status = 'published' AND (p.title LIKE ? OR s.code LIKE ? OR s.name LIKE ?)
+     LIMIT 6`,
+    [like, like, like]
+  );
 
-  const questions = db
-    .prepare(
-      `SELECT q.*, s.code AS subject_code, s.name AS subject_name, p.title AS paper_title
-       FROM questions q
-       JOIN subjects s ON s.id = q.subject_id
-       LEFT JOIN papers p ON p.id = q.paper_id
-       WHERE q.question_text LIKE ? OR q.topic_tag LIKE ? OR q.question_number LIKE ?
-       LIMIT 8`
-    )
-    .all(like, like, like);
+  const questions = await db.query(
+    `SELECT q.*, s.code AS subject_code, s.name AS subject_name, p.title AS paper_title
+     FROM questions q
+     JOIN subjects s ON s.id = q.subject_id
+     LEFT JOIN papers p ON p.id = q.paper_id
+     WHERE q.question_text LIKE ? OR q.topic_tag LIKE ? OR q.question_number LIKE ?
+     LIMIT 8`,
+    [like, like, like]
+  );
 
-  const materials = db
-    .prepare(
-      `SELECT m.*, s.code AS subject_code, s.name AS subject_name
-       FROM materials m JOIN subjects s ON s.id = m.subject_id
-       WHERE m.title LIKE ? OR m.description LIKE ? OR m.tags LIKE ?
-       LIMIT 6`
-    )
-    .all(like, like, like);
+  const materials = await db.query(
+    `SELECT m.*, s.code AS subject_code, s.name AS subject_name
+     FROM materials m JOIN subjects s ON s.id = m.subject_id
+     WHERE m.title LIKE ? OR m.description LIKE ? OR m.tags LIKE ?
+     LIMIT 6`,
+    [like, like, like]
+  );
 
-  const uploads = db
-    .prepare(
-      `SELECT u.id, u.student_name, u.niat_id_masked, u.semester_id, u.title, u.file_type, u.file_url, u.avg_rating, u.rating_count, s.code AS subject_code
-       FROM student_uploads u
-       LEFT JOIN subjects s ON s.id = u.subject_id
-       WHERE u.status = 'approved' AND (u.title LIKE ? OR u.student_name LIKE ? OR u.description LIKE ?)
-       ORDER BY u.avg_rating DESC, u.rating_count DESC
-       LIMIT 6`
-    )
-    .all(like, like, like);
+  const uploads = await db.query(
+    `SELECT u.id, u.student_name, u.niat_id_masked, u.semester_id, u.title, u.file_type, u.file_url, u.avg_rating, u.rating_count, s.code AS subject_code
+     FROM student_uploads u
+     LEFT JOIN subjects s ON s.id = u.subject_id
+     WHERE u.status = 'approved' AND (u.title LIKE ? OR u.student_name LIKE ? OR u.description LIKE ?)
+     ORDER BY u.avg_rating DESC, u.rating_count DESC
+     LIMIT 6`,
+    [like, like, like]
+  );
 
   res.json({ papers, questions, materials, uploads });
 });
 
 // List approved student uploads sorted by highest rating first (line by line)
-router.get('/uploads', (req, res) => {
+router.get('/uploads', async (req, res) => {
   const db = getDb();
   const { semester, subjectId, fileType, raterKey } = req.query;
 
@@ -494,25 +516,22 @@ router.get('/uploads', (req, res) => {
     params.push(String(fileType));
   }
 
-  const rows = db
-    .prepare(
-      `SELECT u.id, u.student_name, u.niat_id_masked, u.semester_id, u.subject_id,
-              u.title, u.description, u.file_type, u.file_url, u.original_filename,
-              u.status, u.avg_rating, u.rating_count, u.created_at,
-              s.code AS subject_code, s.name AS subject_name
-       FROM student_uploads u
-       LEFT JOIN subjects s ON s.id = u.subject_id
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY u.avg_rating DESC, u.rating_count DESC, u.id DESC`
-    )
-    .all(...params);
+  const rows = await db.query(
+    `SELECT u.id, u.student_name, u.niat_id_masked, u.semester_id, u.subject_id,
+            u.title, u.description, u.file_type, u.file_url, u.original_filename,
+            u.status, u.avg_rating, u.rating_count, u.created_at,
+            s.code AS subject_code, s.name AS subject_name
+     FROM student_uploads u
+     LEFT JOIN subjects s ON s.id = u.subject_id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY u.avg_rating DESC, u.rating_count DESC, u.id DESC`,
+    params
+  );
 
   const effectiveRater = req.user ? `user:${req.user.id}` : raterKey ? String(raterKey) : '';
   const myRatings = new Map();
   if (effectiveRater) {
-    const rRows = db
-      .prepare('SELECT upload_id, rating FROM upload_ratings WHERE rater_key = ?')
-      .all(effectiveRater);
+    const rRows = await db.query('SELECT upload_id, rating FROM upload_ratings WHERE rater_key = ?', [effectiveRater]);
     rRows.forEach((r) => myRatings.set(r.upload_id, r.rating));
   }
 
@@ -524,12 +543,22 @@ router.get('/uploads', (req, res) => {
   res.json({ uploads });
 });
 
-// Submit a new student upload (PDF, photo, or other file) -> pending admin approval
-router.post('/uploads', communityUpload.single('file'), (req, res) => {
+// Submit a new student upload (supports direct R2 file_url from presigned PUT OR multipart fallback)
+router.post('/uploads', communityUpload.single('file'), async (req, res) => {
   try {
-    const { student_name, niat_id, semester_id, subject_id, title, description = '' } = req.body || {};
+    const {
+      student_name,
+      niat_id,
+      semester_id,
+      subject_id,
+      title,
+      description = '',
+      file_url: providedFileUrl,
+      original_filename: providedOriginalName,
+      content_type: providedContentType,
+    } = req.body || {};
 
-    if (!req.file) {
+    if (!req.file && !providedFileUrl) {
       return res.status(400).json({ error: 'Please select a PDF, photo, or study file to upload.' });
     }
     if (!student_name || !String(student_name).trim()) {
@@ -546,27 +575,30 @@ router.post('/uploads', communityUpload.single('file'), (req, res) => {
     }
 
     const semId = Math.min(Math.max(Number(semester_id) || 3, 1), 8);
-    const communityDir = path.join(config.uploadsDir, 'community');
-    if (!fs.existsSync(communityDir)) {
-      fs.mkdirSync(communityDir, { recursive: true });
+    let fileUrl = providedFileUrl ? String(providedFileUrl).trim() : '';
+    let originalFilename = providedOriginalName || req.file?.originalname || 'upload';
+    let fileType = detectUploadType(providedContentType || req.file?.mimetype || '', originalFilename);
+
+    if (!fileUrl && req.file) {
+      const communityDir = path.join(config.uploadsDir, 'community');
+      if (!fs.existsSync(communityDir)) {
+        fs.mkdirSync(communityDir, { recursive: true });
+      }
+      const safeExt = path.extname(req.file.originalname || '').replace(/[^a-zA-Z0-9.]/g, '') || '.bin';
+      const storedName = `student-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${safeExt}`;
+      fs.writeFileSync(path.join(communityDir, storedName), req.file.buffer);
+      fileUrl = `/uploads/community/${storedName}`;
+      originalFilename = req.file.originalname || storedName;
+      fileType = detectUploadType(req.file.mimetype, originalFilename);
     }
 
-    const safeExt = path.extname(req.file.originalname || '').replace(/[^a-zA-Z0-9.]/g, '') || '.bin';
-    const storedName = `student-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${safeExt}`;
-    fs.writeFileSync(path.join(communityDir, storedName), req.file.buffer);
-
-    const fileUrl = `/uploads/community/${storedName}`;
-    const fileType = detectUploadType(req.file.mimetype, req.file.originalname);
     const maskedId = maskNiatId(cleanNiatId);
-
     const db = getDb();
-    const result = db
-      .prepare(
-        `INSERT INTO student_uploads
-          (user_id, student_name, niat_id, niat_id_masked, semester_id, subject_id, title, description, file_type, file_url, original_filename, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
-      )
-      .run(
+    const result = await db.run(
+      `INSERT INTO student_uploads
+        (user_id, student_name, niat_id, niat_id_masked, semester_id, subject_id, title, description, file_type, file_url, original_filename, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      [
         req.user?.id || null,
         String(student_name).trim(),
         cleanNiatId,
@@ -577,14 +609,14 @@ router.post('/uploads', communityUpload.single('file'), (req, res) => {
         String(description).trim(),
         fileType,
         fileUrl,
-        req.file.originalname || storedName
-      );
+        originalFilename,
+      ]
+    );
 
-    const uploadRecord = db
-      .prepare(
-        'SELECT id, student_name, niat_id_masked, semester_id, subject_id, title, file_type, file_url, status, created_at FROM student_uploads WHERE id = ?'
-      )
-      .get(Number(result.lastInsertRowid));
+    const uploadRecord = await db.get(
+      'SELECT id, student_name, niat_id_masked, semester_id, subject_id, title, file_type, file_url, status, created_at FROM student_uploads WHERE id = ?',
+      [result.lastInsertRowid]
+    );
 
     return res.status(201).json({
       upload: uploadRecord,
@@ -597,7 +629,7 @@ router.post('/uploads', communityUpload.single('file'), (req, res) => {
 });
 
 // Rate an approved student upload (1-5 stars)
-router.post('/uploads/:id/rate', (req, res) => {
+router.post('/uploads/:id/rate', async (req, res) => {
   const uploadId = Number(req.params.id);
   const { rating, raterKey } = req.body || {};
   const numericRating = Number(rating);
@@ -607,31 +639,33 @@ router.post('/uploads/:id/rate', (req, res) => {
   }
 
   const db = getDb();
-  const existing = db.prepare("SELECT id FROM student_uploads WHERE id = ? AND status = 'approved'").get(uploadId);
+  const existing = await db.get("SELECT id FROM student_uploads WHERE id = ? AND status = 'approved'", [uploadId]);
   if (!existing) {
     return res.status(404).json({ error: 'Approved upload not found.' });
   }
 
   const effectiveRater = req.user ? `user:${req.user.id}` : String(raterKey || 'guest').slice(0, 80);
 
-  db.prepare(
+  await db.run(
     `INSERT INTO upload_ratings (upload_id, rater_key, rating, created_at)
      VALUES (?, ?, ?, datetime('now'))
-     ON CONFLICT(upload_id, rater_key) DO UPDATE SET rating = excluded.rating, created_at = datetime('now')`
-  ).run(uploadId, effectiveRater, numericRating);
+     ON CONFLICT(upload_id, rater_key) DO UPDATE SET rating = excluded.rating, created_at = datetime('now')`,
+    [uploadId, effectiveRater, numericRating]
+  );
 
-  const agg = db
-    .prepare('SELECT AVG(rating) AS avg_rating, COUNT(*) AS rating_count FROM upload_ratings WHERE upload_id = ?')
-    .get(uploadId);
+  const agg = await db.get('SELECT AVG(rating) AS avg_rating, COUNT(*) AS rating_count FROM upload_ratings WHERE upload_id = ?', [
+    uploadId,
+  ]);
 
   const roundedAvg = Math.round((Number(agg.avg_rating) || numericRating) * 10) / 10;
   const count = Number(agg.rating_count) || 1;
 
-  db.prepare('UPDATE student_uploads SET avg_rating = ?, rating_count = ? WHERE id = ?').run(
+  await db.run('UPDATE student_uploads SET avg_rating = ?, rating_count = ? WHERE id = ?', [
     roundedAvg,
     count,
-    uploadId
-  );
+    uploadId,
+  ]);
+  invalidateCache();
 
   res.json({
     id: uploadId,

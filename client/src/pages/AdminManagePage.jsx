@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
   CalendarClock,
@@ -9,18 +9,23 @@ import {
   FileText,
   ListChecks,
   Plus,
+  ShieldCheck,
   Star,
   Trash2,
   UploadCloud,
   XCircle,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api.js';
+import { apiRequest, resolveMediaUrl } from '../lib/api.js';
 import ExamCountdownEditor from '../components/ExamCountdownEditor.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 
 export default function AdminManagePage() {
-  const [tab, setTab] = useState('uploads'); // 'uploads' | 'questions' | 'materials' | 'syllabus' | 'papers'
+  const { user: currentUser } = useAuth();
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState(searchParams.get('tab') || 'uploads'); // 'uploads' | 'admins' | 'countdown' | 'questions' | 'materials' | 'syllabus' | 'papers'
   const [overview, setOverview] = useState({ semesters: [], subjects: [] });
   const [studentUploads, setStudentUploads] = useState([]);
+  const [adminAccounts, setAdminAccounts] = useState([]);
   const [questions, setQuestions] = useState([]);
   const [materials, setMaterials] = useState([]);
   const [syllabusUnits, setSyllabusUnits] = useState([]);
@@ -54,9 +59,10 @@ export default function AdminManagePage() {
 
   async function loadAll() {
     try {
-      const [ov, upRes, qRes, mRes, sRes, pRes] = await Promise.all([
+      const [ov, upRes, admRes, qRes, mRes, sRes, pRes] = await Promise.all([
         apiRequest('/api/admin/overview'),
         apiRequest('/api/admin/uploads'),
+        apiRequest('/api/admin/admins'),
         apiRequest(
           `/api/admin/questions?${filterSem ? `semester=${filterSem}&` : ''}${searchQ ? `q=${encodeURIComponent(searchQ)}` : ''}`
         ),
@@ -66,6 +72,7 @@ export default function AdminManagePage() {
       ]);
       setOverview(ov);
       setStudentUploads(upRes.uploads || []);
+      setAdminAccounts(admRes.admins || []);
       setQuestions(qRes.questions || []);
       setMaterials(mRes.materials || []);
       setSyllabusUnits(sRes.units || []);
@@ -206,9 +213,37 @@ export default function AdminManagePage() {
     loadAll();
   }
 
+  async function handleUpdateAdminStatus(id, admin_status) {
+    try {
+      await apiRequest(`/api/admin/admins/${id}`, {
+        method: 'PATCH',
+        body: { admin_status },
+      });
+      notify(
+        admin_status === 'approved'
+          ? 'Admin account approved — they can now sign in!'
+          : `Admin account marked ${admin_status}`
+      );
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function handleDeleteAdmin(id) {
+    try {
+      await apiRequest(`/api/admin/admins/${id}`, { method: 'DELETE' });
+      notify('Admin request deleted');
+      loadAll();
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
   const matSubjects = overview.subjects.filter((s) => s.semester_id === Number(matForm.semester_id));
   const sylSubjects = overview.subjects.filter((s) => s.semester_id === Number(sylForm.semester_id));
   const pendingCount = studentUploads.filter((u) => u.status === 'pending').length;
+  const pendingAdminCount = adminAccounts.filter((a) => a.admin_status === 'pending').length;
 
   return (
     <div className="space-y-6">
@@ -250,6 +285,7 @@ export default function AdminManagePage() {
       <div role="tablist" aria-label="Resource manager tabs" className="flex flex-wrap gap-2">
         {[
           { id: 'uploads', label: `Student Uploads (${pendingCount} pending)`, icon: UploadCloud },
+          { id: 'admins', label: `Admin Approvals (${pendingAdminCount} pending)`, icon: ShieldCheck },
           { id: 'countdown', label: 'Exam Countdown', icon: CalendarClock },
           { id: 'questions', label: 'Questions & Star Priority', icon: Star },
           { id: 'materials', label: 'Materials & LMR Notes', icon: BookOpen },
@@ -280,6 +316,87 @@ export default function AdminManagePage() {
 
       {/* Tab: Exam Countdown Editor */}
       {tab === 'countdown' && <ExamCountdownEditor />}
+
+      {/* Tab: Admin Account Approvals */}
+      {tab === 'admins' && (
+        <div className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <div className="mb-2">
+            <h2 className="text-base font-bold text-slate-900">Administrator Account Approvals</h2>
+            <p className="text-xs text-slate-500">
+              New admin registrations remain locked until an existing approved administrator approves them here.
+            </p>
+          </div>
+          {adminAccounts.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-500">No admin accounts found.</p>
+          ) : (
+            adminAccounts.map((adm) => {
+              const isSelf = currentUser?.id === adm.id;
+              return (
+                <div
+                  key={adm.id}
+                  className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:flex-row sm:items-center"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${
+                          adm.admin_status === 'approved'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : adm.admin_status === 'rejected'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {adm.admin_status}
+                      </span>
+                      {isSelf && (
+                        <span className="rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+                          You (Active)
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-sm font-bold text-slate-900">{adm.name}</h3>
+                    <p className="text-xs text-slate-600">{adm.email}</p>
+                  </div>
+
+                  {!isSelf && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {adm.admin_status !== 'approved' && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateAdminStatus(adm.id, 'approved')}
+                          className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Approve</span>
+                        </button>
+                      )}
+                      {adm.admin_status !== 'rejected' && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateAdminStatus(adm.id, 'rejected')}
+                          className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          <span>{adm.admin_status === 'approved' ? 'Revoke' : 'Reject'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAdmin(adm.id)}
+                        aria-label={`Delete ${adm.email}`}
+                        className="rounded-xl p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
 
       {/* Tab 0: Student Uploads Moderation */}
       {tab === 'uploads' && (
@@ -329,7 +446,7 @@ export default function AdminManagePage() {
 
                 <div className="flex flex-wrap items-center gap-2">
                   <a
-                    href={u.file_url}
+                    href={resolveMediaUrl(u.file_url)}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"

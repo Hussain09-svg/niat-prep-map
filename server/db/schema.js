@@ -3,11 +3,13 @@ PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  supabase_uid TEXT UNIQUE,
   name TEXT NOT NULL,
   email TEXT UNIQUE,
   phone TEXT UNIQUE,
   password_hash TEXT,
   role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('student', 'admin')),
+  admin_status TEXT NOT NULL DEFAULT 'approved' CHECK (admin_status IN ('pending', 'approved', 'rejected')),
   selected_semester INTEGER NOT NULL DEFAULT 3,
   exam_target_date TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

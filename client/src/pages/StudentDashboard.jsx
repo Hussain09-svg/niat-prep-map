@@ -24,7 +24,7 @@ import SemesterBar from '../components/SemesterBar.jsx';
 import MobileBottomNav from '../components/MobileBottomNav.jsx';
 import MarkdownRenderer from '../components/MarkdownRenderer.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
-import { apiRequest, getRaterKey } from '../lib/api.js';
+import { apiRequest, getRaterKey, resolveMediaUrl } from '../lib/api.js';
 
 const SECTION_TABS = [
   { id: 'all', label: 'Overview', icon: Layers },
@@ -554,7 +554,7 @@ export default function StudentDashboard() {
                               <ExternalLink className="h-3 w-3" />
                             </button>
                             <a
-                              href={item.file_url}
+                              href={resolveMediaUrl(item.file_url)}
                               download={item.original_filename}
                               className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                             >
@@ -1033,14 +1033,14 @@ export default function StudentDashboard() {
 
               {activeUpload.file_type === 'photo' ? (
                 <img
-                  src={activeUpload.file_url}
+                  src={resolveMediaUrl(activeUpload.file_url)}
                   alt={activeUpload.title}
                   className="mx-auto max-h-[55dvh] rounded-2xl border border-slate-200 object-contain bg-slate-50"
                 />
               ) : (
                 <iframe
                   title={activeUpload.title}
-                  src={activeUpload.file_url}
+                  src={resolveMediaUrl(activeUpload.file_url)}
                   className="h-[55dvh] w-full rounded-2xl border border-slate-200 bg-slate-50"
                 />
               )}
@@ -1052,7 +1052,7 @@ export default function StudentDashboard() {
               </span>
               <div className="flex items-center gap-2">
                 <a
-                  href={activeUpload.file_url}
+                  href={resolveMediaUrl(activeUpload.file_url)}
                   download={activeUpload.original_filename}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
                 >
@@ -1109,7 +1109,7 @@ export default function StudentDashboard() {
               ) : null}
               {activeMaterial.file_url && (
                 <a
-                  href={activeMaterial.file_url}
+                  href={resolveMediaUrl(activeMaterial.file_url)}
                   target="_blank"
                   rel="noreferrer"
                   className="mt-4 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white"

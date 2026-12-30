@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, FileUp, UploadCloud, X } from 'lucide-react';
+import { CheckCircle2, FileUp, Sparkles, UploadCloud, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { compressImageForUpload, formatBytes, uploadFileWithPresign } from '../lib/imageCompress.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function UploadResourceModal({ dialogRef, onSuccess }) {
@@ -14,6 +15,8 @@ export default function UploadResourceModal({ dialogRef, onSuccess }) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [file, setFile] = useState(null);
+  const [compressionInfo, setCompressionInfo] = useState(null);
+  const [compressing, setCompressing] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -40,6 +43,30 @@ export default function UploadResourceModal({ dialogRef, onSuccess }) {
       .catch(() => {});
   }, [semesterId]);
 
+  async function handleChooseFile(rawFile) {
+    if (!rawFile) return;
+    setErrorMsg('');
+    setCompressionInfo(null);
+
+    if (rawFile.type?.startsWith('image/')) {
+      setCompressing(true);
+      try {
+        const compressed = await compressImageForUpload(rawFile, {
+          maxDimension: 1800,
+          targetBytes: 400 * 1024,
+        });
+        setFile(compressed.file);
+        setCompressionInfo(compressed);
+      } catch {
+        setFile(rawFile);
+      } finally {
+        setCompressing(false);
+      }
+    } else {
+      setFile(rawFile);
+    }
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setErrorMsg('');
@@ -57,24 +84,49 @@ export default function UploadResourceModal({ dialogRef, onSuccess }) {
 
     setSubmitting(true);
     try {
-      const fd = new FormData();
-      fd.append('student_name', studentName.trim());
-      fd.append('niat_id', cleanId);
-      fd.append('semester_id', String(semesterId));
-      if (subjectId) fd.append('subject_id', subjectId);
-      fd.append('title', title.trim());
-      fd.append('description', description.trim());
-      fd.append('file', file);
-
-      const res = await apiRequest('/api/student/uploads', {
-        method: 'POST',
-        body: fd,
+      // 1. Try Cloudflare R2 presigned direct upload first (returns mode:'local' if R2 env vars aren't set)
+      const presignResult = await uploadFileWithPresign(file, {
+        semesterId,
+        folder: 'community',
       });
+
+      let res;
+      if (presignResult.mode === 'r2' && presignResult.publicUrl) {
+        res = await apiRequest('/api/student/uploads', {
+          method: 'POST',
+          body: {
+            student_name: studentName.trim(),
+            niat_id: cleanId,
+            semester_id: Number(semesterId),
+            subject_id: subjectId ? Number(subjectId) : null,
+            title: title.trim(),
+            description: description.trim(),
+            file_url: presignResult.publicUrl,
+            original_filename: file.name,
+            content_type: file.type,
+          },
+        });
+      } else {
+        const fd = new FormData();
+        fd.append('student_name', studentName.trim());
+        fd.append('niat_id', cleanId);
+        fd.append('semester_id', String(semesterId));
+        if (subjectId) fd.append('subject_id', subjectId);
+        fd.append('title', title.trim());
+        fd.append('description', description.trim());
+        fd.append('file', file);
+
+        res = await apiRequest('/api/student/uploads', {
+          method: 'POST',
+          body: fd,
+        });
+      }
 
       setSuccessMsg(res.message || 'Uploaded! Waiting for Admin approval before appearing to all students.');
       setTitle('');
       setDescription('');
       setFile(null);
+      setCompressionInfo(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       onSuccess?.(res.upload);
     } catch (err) {
@@ -102,7 +154,7 @@ export default function UploadResourceModal({ dialogRef, onSuccess }) {
                 Upload Notes, PDF, or Paper Photo
               </h1>
               <p className="text-xs text-slate-500">
-                Shared with all students once approved by Admin.
+                Photos are auto-compressed (&le; 400 KB) before upload. Approved files show to all students.
               </p>
             </div>
           </div>
@@ -247,7 +299,7 @@ export default function UploadResourceModal({ dialogRef, onSuccess }) {
                 e.preventDefault();
                 setDragActive(false);
                 const dropped = e.dataTransfer.files?.[0];
-                if (dropped) setFile(dropped);
+                if (dropped) handleChooseFile(dropped);
               }}
               className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-5 text-center transition ${
                 dragActive ? 'border-indigo-500 bg-indigo-50' : 'border-slate-300 bg-slate-50'
@@ -255,15 +307,30 @@ export default function UploadResourceModal({ dialogRef, onSuccess }) {
             >
               <UploadCloud className="mb-1.5 h-7 w-7 text-indigo-600" />
               <p className="text-xs font-semibold text-slate-800">
-                {file ? `Selected: ${file.name}` : 'Drag & drop PDF, Photo, or any study file'}
+                {compressing
+                  ? 'Compressing image to <= 400 KB...'
+                  : file
+                    ? `Ready: ${file.name} (${formatBytes(file.size)})`
+                    : 'Drag & drop PDF, Photo, or any study file'}
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-500">Max size 20 MB · PDF, PNG, JPG, WEBP, DOCX, PPTX, TXT, ZIP</p>
+              {compressionInfo?.wasCompressed && (
+                <p className="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                  <Sparkles className="h-3 w-3" />
+                  <span>
+                    Compressed {formatBytes(compressionInfo.originalBytes)} &rarr;{' '}
+                    {formatBytes(compressionInfo.compressedBytes)} ({compressionInfo.savedPercent}% saved)
+                  </span>
+                </p>
+              )}
+              <p className="mt-1 text-[11px] text-slate-500">
+                Images auto-compressed to &le; 400 KB · Max 12 MB for PDFs/docs
+              </p>
               <input
                 ref={fileInputRef}
                 type="file"
                 accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.ppt,.pptx,.txt,.zip,image/*,application/pdf"
                 className="hidden"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
+                onChange={(e) => handleChooseFile(e.target.files?.[0] || null)}
               />
               <button
                 type="button"
@@ -285,7 +352,7 @@ export default function UploadResourceModal({ dialogRef, onSuccess }) {
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || compressing}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
             >
               <UploadCloud className="h-4 w-4" />

@@ -2,29 +2,27 @@ import bcrypt from 'bcryptjs';
 import { config } from '../config.js';
 import { getDb } from './index.js';
 
-export function seedDatabaseIfEmpty() {
+export async function seedDatabaseIfEmpty() {
   const db = getDb();
-  const existingSem = db.prepare('SELECT COUNT(*) AS count FROM semesters').get();
-  if (existingSem && existingSem.count > 0) {
+  const existingSem = await db.get('SELECT COUNT(*) AS count FROM semesters');
+  if (existingSem && Number(existingSem.count) > 0) {
     return;
   }
 
   console.log('Seeding NIAT Prep-map B.Tech CSE (Sem 1–8) dataset...');
 
-  db.exec('BEGIN');
-  try {
+  await db.transaction(async (tx) => {
     // 1. Optionally seed initial admin only when explicitly supplied via environment variables
     const targetDate = new Date(Date.now() + 18 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     let adminId = null;
 
     if (config.adminEmail && config.adminPassword) {
       const adminHash = bcrypt.hashSync(config.adminPassword, 10);
-      const adminRes = db
-        .prepare(
-          `INSERT INTO users (name, email, password_hash, role, selected_semester, exam_target_date)
-           VALUES (?, ?, ?, 'admin', 3, ?)`
-        )
-        .run('Exam Cell Admin', config.adminEmail.toLowerCase(), adminHash, targetDate);
+      const adminRes = await tx.run(
+        `INSERT INTO users (name, email, password_hash, role, selected_semester, exam_target_date)
+         VALUES (?, ?, ?, 'admin', 3, ?)`,
+        ['Exam Cell Admin', config.adminEmail.toLowerCase(), adminHash, targetDate]
+      );
       adminId = Number(adminRes.lastInsertRowid);
     }
 
@@ -42,8 +40,9 @@ export function seedDatabaseIfEmpty() {
       [8, 'Semester 8', 'Sem 8', 'Deep Learning, Big Data Analytics & Capstone Engineering'],
     ];
 
-    const insertSem = db.prepare('INSERT INTO semesters (id, name, short_name, description) VALUES (?, ?, ?, ?)');
-    for (const sem of semesters) insertSem.run(...sem);
+    for (const sem of semesters) {
+      await tx.run('INSERT INTO semesters (id, name, short_name, description) VALUES (?, ?, ?, ?)', sem);
+    }
 
     // 3. Seed Subjects across Sem 1..8
     const subjectsData = [
@@ -80,25 +79,15 @@ export function seedDatabaseIfEmpty() {
       { sem: 8, code: 'CS802', name: 'Big Data Analytics & Spark', credits: 3, daysAhead: 19 },
     ];
 
-    const insertSub = db.prepare(
-      'INSERT INTO subjects (semester_id, code, name, credits, exam_date) VALUES (?, ?, ?, ?, ?)'
-    );
     const subjectMap = new Map();
     for (const s of subjectsData) {
       const examDate = new Date(Date.now() + s.daysAhead * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      const res = insertSub.run(s.sem, s.code, s.name, s.credits, examDate);
+      const res = await tx.run(
+        'INSERT INTO subjects (semester_id, code, name, credits, exam_date) VALUES (?, ?, ?, ?, ?)',
+        [s.sem, s.code, s.name, s.credits, examDate]
+      );
       subjectMap.set(s.code, { id: Number(res.lastInsertRowid), ...s });
     }
-
-    // 4. Seed Papers & Questions
-    const insertPaper = db.prepare(
-      `INSERT INTO papers (semester_id, subject_id, title, year, exam_type, duration_minutes, total_marks, status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'published', ?)`
-    );
-    const insertQuestion = db.prepare(
-      `INSERT INTO questions (paper_id, semester_id, subject_id, question_number, question_text, sub_parts_json, marks, difficulty, topic_tag, is_starred, frequency_count, frequency_label, answer_hint)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
 
     const papersWithQuestions = [
       {
@@ -695,24 +684,32 @@ export function seedDatabaseIfEmpty() {
     for (const p of papersWithQuestions) {
       const sub = subjectMap.get(p.code);
       if (!sub) continue;
-      const paperRes = insertPaper.run(sub.sem, sub.id, p.title, p.year, p.examType, p.duration, p.totalMarks, adminId);
+      const paperRes = await tx.run(
+        `INSERT INTO papers (semester_id, subject_id, title, year, exam_type, duration_minutes, total_marks, status, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'published', ?)`,
+        [sub.sem, sub.id, p.title, p.year, p.examType, p.duration, p.totalMarks, adminId]
+      );
       const paperId = Number(paperRes.lastInsertRowid);
 
       for (const q of p.questions) {
-        const qRes = insertQuestion.run(
-          paperId,
-          sub.sem,
-          sub.id,
-          q.num,
-          q.text,
-          JSON.stringify(q.subParts || []),
-          q.marks,
-          q.difficulty,
-          q.topic,
-          q.starred,
-          q.freq,
-          q.freqLabel,
-          q.hint
+        const qRes = await tx.run(
+          `INSERT INTO questions (paper_id, semester_id, subject_id, question_number, question_text, sub_parts_json, marks, difficulty, topic_tag, is_starred, frequency_count, frequency_label, answer_hint)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            paperId,
+            sub.sem,
+            sub.id,
+            q.num,
+            q.text,
+            JSON.stringify(q.subParts || []),
+            q.marks,
+            q.difficulty,
+            q.topic,
+            q.starred,
+            q.freq,
+            q.freqLabel,
+            q.hint,
+          ]
         );
         if (!sampleQuestionForBookmark && q.num === 'Q12') {
           sampleQuestionForBookmark = Number(qRes.lastInsertRowid);
@@ -814,15 +811,15 @@ export function seedDatabaseIfEmpty() {
       },
     ];
 
-    const insertMat = db.prepare(
-      `INSERT INTO materials (semester_id, subject_id, title, category, description, content_markdown, file_url, is_lmr, tags)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
     const matIds = [];
     for (const m of materialsData) {
       const sub = subjectMap.get(m.code);
       if (!sub) continue;
-      const res = insertMat.run(sub.sem, sub.id, m.title, m.category, m.description, m.content, null, m.isLmr, m.tags);
+      const res = await tx.run(
+        `INSERT INTO materials (semester_id, subject_id, title, category, description, content_markdown, file_url, is_lmr, tags)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [sub.sem, sub.id, m.title, m.category, m.description, m.content, null, m.isLmr, m.tags]
+      );
       matIds.push({ id: Number(res.lastInsertRowid), code: m.code });
     }
 
@@ -1040,15 +1037,15 @@ export function seedDatabaseIfEmpty() {
       },
     ];
 
-    const insertSyl = db.prepare(
-      `INSERT INTO syllabus_units (semester_id, subject_id, unit_number, unit_title, weightage_percent, topics_json)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    );
     const sem3UnitTopics = [];
     for (const u of syllabusData) {
       const sub = subjectMap.get(u.code);
       if (!sub) continue;
-      const res = insertSyl.run(sub.sem, sub.id, u.unit, u.title, u.weightage, JSON.stringify(u.topics));
+      const res = await tx.run(
+        `INSERT INTO syllabus_units (semester_id, subject_id, unit_number, unit_title, weightage_percent, topics_json)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [sub.sem, sub.id, u.unit, u.title, u.weightage, JSON.stringify(u.topics)]
+      );
       const unitId = Number(res.lastInsertRowid);
       if (sub.sem === 3) {
         for (const t of u.topics) {
@@ -1058,61 +1055,49 @@ export function seedDatabaseIfEmpty() {
     }
 
     if (studentId) {
-      const insertProg = db.prepare(
-        'INSERT INTO syllabus_progress (user_id, unit_id, topic_id, completed) VALUES (?, ?, ?, 1)'
-      );
-      sem3UnitTopics.slice(0, 14).forEach((item) => {
-        insertProg.run(studentId, item.unitId, item.topicId);
-      });
+      for (const item of sem3UnitTopics.slice(0, 14)) {
+        await tx.run(
+          'INSERT INTO syllabus_progress (user_id, unit_id, topic_id, completed) VALUES (?, ?, ?, 1)',
+          [studentId, item.unitId, item.topicId]
+        );
+      }
 
       if (sampleQuestionForBookmark) {
-        db.prepare(
-          'INSERT INTO bookmarks (user_id, question_id, deck_type, note) VALUES (?, ?, ?, ?)'
-        ).run(studentId, sampleQuestionForBookmark, 'revision_deck', 'Revise DP state transition & reconstruction before exam');
+        await tx.run(
+          'INSERT INTO bookmarks (user_id, question_id, deck_type, note) VALUES (?, ?, ?, ?)',
+          [studentId, sampleQuestionForBookmark, 'revision_deck', 'Revise DP state transition & reconstruction before exam']
+        );
       }
       if (matIds.length >= 2) {
-        db.prepare('INSERT INTO bookmarks (user_id, material_id, deck_type) VALUES (?, ?, ?)').run(
+        await tx.run('INSERT INTO bookmarks (user_id, material_id, deck_type) VALUES (?, ?, ?)', [
           studentId,
           matIds[0].id,
-          'material_done'
-        );
-        db.prepare('INSERT INTO bookmarks (user_id, material_id, deck_type) VALUES (?, ?, ?)').run(
+          'material_done',
+        ]);
+        await tx.run('INSERT INTO bookmarks (user_id, material_id, deck_type) VALUES (?, ?, ?)', [
           studentId,
           matIds[3].id,
-          'material_done'
-        );
+          'material_done',
+        ]);
       }
     }
-
-    db.exec('COMMIT');
-    console.log('Seed complete.');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    console.error('Seed failed:', err);
-    throw err;
-  }
+  });
+  console.log('Seed complete.');
 }
 
 /**
  * Idempotently seeds sample community student uploads (approved & pending) so the
  * top-rated list and admin approval queue work immediately even on existing DBs.
  */
-export function seedStudentUploadsIfEmpty() {
+export async function seedStudentUploadsIfEmpty() {
   const db = getDb();
-  const existing = db.prepare('SELECT COUNT(*) AS count FROM student_uploads').get();
-  if (existing && existing.count > 0) return;
+  const existing = await db.get('SELECT COUNT(*) AS count FROM student_uploads');
+  if (existing && Number(existing.count) > 0) return;
 
-  const findSub = db.prepare('SELECT id FROM subjects WHERE code = ?');
-  const cs301 = findSub.get('CS301')?.id || null;
-  const ma301 = findSub.get('MA301')?.id || null;
-  const cs801 = findSub.get('CS801')?.id || null;
-  const cs401 = findSub.get('CS401')?.id || null;
-
-  const ins = db.prepare(
-    `INSERT INTO student_uploads
-      (student_name, niat_id, niat_id_masked, semester_id, subject_id, title, description, file_type, file_url, original_filename, status, avg_rating, rating_count)
-     VALUES (?, ?, 'N**********', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
+  const cs301 = (await db.get('SELECT id FROM subjects WHERE code = ?', ['CS301']))?.id || null;
+  const ma301 = (await db.get('SELECT id FROM subjects WHERE code = ?', ['MA301']))?.id || null;
+  const cs801 = (await db.get('SELECT id FROM subjects WHERE code = ?', ['CS801']))?.id || null;
+  const cs401 = (await db.get('SELECT id FROM subjects WHERE code = ?', ['CS401']))?.id || null;
 
   const samples = [
     ['Riya Verma', 'N23CS0412', 3, cs301, 'DSA Handwritten AVL & Graph Notes (Complete Unit 3-4)', 'Step-by-step solved AVL rotations and Dijkstra trace tables from class.', 'pdf', '/uploads/sample-dsa-notes.txt', 'DSA_Unit3_4_TopperNotes.pdf', 'approved', 4.9, 24],
@@ -1124,6 +1109,11 @@ export function seedStudentUploadsIfEmpty() {
   ];
 
   for (const row of samples) {
-    ins.run(...row);
+    await db.run(
+      `INSERT INTO student_uploads
+        (student_name, niat_id, niat_id_masked, semester_id, subject_id, title, description, file_type, file_url, original_filename, status, avg_rating, rating_count)
+       VALUES (?, ?, 'N**********', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      row
+    );
   }
 }

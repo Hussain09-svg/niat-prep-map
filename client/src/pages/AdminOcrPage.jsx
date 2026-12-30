@@ -22,6 +22,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { compressImageForUpload, formatBytes, uploadFileWithPresign } from '../lib/imageCompress.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -133,13 +134,22 @@ export default function AdminOcrPage() {
       } else {
         setPdfDoc(null);
         setPdfTotalPages(0);
+        const compressed = await compressImageForUpload(file, {
+          maxDimension: 1800,
+          targetBytes: 400 * 1024,
+        });
         const reader = new FileReader();
         reader.onload = async () => {
           const dataUrl = String(reader.result);
           setPreviewDataUrl(dataUrl);
-          await runOcrFromDataUrl(dataUrl, file.name);
+          if (compressed.wasCompressed) {
+            setSuccessMsg(
+              `Compressed photo ${formatBytes(compressed.originalBytes)} → ${formatBytes(compressed.compressedBytes)} (${compressed.savedPercent}% saved). Running OCR...`
+            );
+          }
+          await runOcrFromDataUrl(dataUrl, compressed.file.name);
         };
-        reader.readAsDataURL(file);
+        reader.readAsDataURL(compressed.file);
       }
     } catch (err) {
       setErrorMsg(`Failed to load file: ${err.message}`);
@@ -203,33 +213,60 @@ export default function AdminOcrPage() {
           canvas.getContext('2d').drawImage(img, 0, 0);
         }
 
-        canvas.toBlob((blob) => {
-          if (blob) resolve(blob);
-          else reject(new Error('Could not encode canvas image'));
-        }, 'image/png');
+        canvas.toBlob(
+          (blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error('Could not encode canvas image'));
+          },
+          'image/webp',
+          0.82
+        );
       };
       img.onerror = () => reject(new Error('Image load failed'));
       img.src = dataUrl;
     });
   }
 
-  async function runOcrFromDataUrl(sourceDataUrl, filename = 'scan.png') {
+  async function runOcrFromDataUrl(sourceDataUrl, filename = 'scan.webp') {
     const targetUrl = sourceDataUrl || previewDataUrl;
     if (!targetUrl) return;
     setOcrLoading(true);
     setErrorMsg('');
     setSuccessMsg('');
     try {
-      const blob = await buildProcessedImageBlob(targetUrl);
+      const rawBlob = await buildProcessedImageBlob(targetUrl);
+      const rawFile = new File([rawBlob], filename.replace(/\.[^.]+$/, '.webp'), {
+        type: rawBlob.type || 'image/webp',
+      });
+      const compressed = await compressImageForUpload(rawFile, {
+        maxDimension: 1800,
+        targetBytes: 400 * 1024,
+      });
+
+      // Upload scan directly to Cloudflare R2 if configured
+      let r2ImageUrl = '';
+      try {
+        const presignRes = await uploadFileWithPresign(compressed.file, {
+          semesterId,
+          folder: 'ocr-scans',
+        });
+        if (presignRes.mode === 'r2' && presignRes.publicUrl) {
+          r2ImageUrl = presignRes.publicUrl;
+        }
+      } catch {
+        // Fallback to server local upload if presign fails
+      }
+
       const subObj = overview.subjects.find((s) => String(s.id) === String(subjectId));
       const formData = new FormData();
-      formData.append('file', blob, filename);
+      formData.append('file', compressed.file, compressed.file.name);
       formData.append('semester', String(semesterId));
       formData.append('subjectName', subObj?.name || 'Computer Science');
       formData.append('courseCode', courseCode);
       formData.append('year', String(year));
       formData.append('examType', examType);
       formData.append('preferredEngine', preferredEngine);
+      if (r2ImageUrl) formData.append('r2ImageUrl', r2ImageUrl);
 
       const res = await apiRequest('/api/admin/ocr', {
         method: 'POST',

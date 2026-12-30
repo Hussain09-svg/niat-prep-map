@@ -1,6 +1,28 @@
 const TOKEN_KEY = 'prepmap_auth_token';
 const RATER_STORAGE_KEY = 'prepmap_rater_key';
 
+const DEFAULT_PROD_API = 'https://niat-prep-map.onrender.com';
+
+export function getApiBase() {
+  const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  if (envUrl) return envUrl;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host === '127.0.0.1' || host === 'localhost') {
+      return '';
+    }
+  }
+  return import.meta.env.PROD ? DEFAULT_PROD_API : '';
+}
+
+export function resolveMediaUrl(url) {
+  if (!url) return '';
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+    return url;
+  }
+  return `${getApiBase()}${url}`;
+}
+
 export function getStoredToken() {
   return localStorage.getItem(TOKEN_KEY) || '';
 }
@@ -22,6 +44,8 @@ export function getRaterKey() {
 export async function apiRequest(path, options = {}) {
   const token = getStoredToken();
   const isFormData = options.body instanceof FormData;
+  const base = getApiBase();
+  const url = path.startsWith('http') ? path : `${base}${path}`;
 
   const headers = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
@@ -29,7 +53,7 @@ export async function apiRequest(path, options = {}) {
     ...(options.headers || {}),
   };
 
-  const res = await fetch(path, {
+  const res = await fetch(url, {
     ...options,
     headers,
     body: isFormData
